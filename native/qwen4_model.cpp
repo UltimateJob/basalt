@@ -272,10 +272,23 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
 
 mx::array gdn_core(const mx::array& x, const Weights& w, GDNState& state) {
   const int seq = x.shape()[1];
-  auto mixed = linear_q(w, "linear_attn.in_proj_qkv", x);
-  auto z = mx::reshape(linear_q(w, "linear_attn.in_proj_z", x), {1, seq, 32, 128});
-  auto b = linear_q(w, "linear_attn.in_proj_b", x);
-  auto a = linear_q(w, "linear_attn.in_proj_a", x);
+  auto proj = [&]() {
+    if (seq == 1) {
+      auto all = linear_q(w, "linear_attn.in_proj_all", x);
+      return std::make_tuple(
+          mx::slice(all, {0, 0, 0}, {1, 1, kConvDim}),
+          mx::reshape(mx::slice(all, {0, 0, kConvDim},
+                                {1, 1, kConvDim + 4096}), {1, 1, 32, 128}),
+          mx::slice(all, {0, 0, kConvDim + 4096}, {1, 1, kConvDim + 4128}),
+          mx::slice(all, {0, 0, kConvDim + 4128}, {1, 1, kConvDim + 4160}));
+    }
+    return std::make_tuple(
+        linear_q(w, "linear_attn.in_proj_qkv", x),
+        mx::reshape(linear_q(w, "linear_attn.in_proj_z", x), {1, seq, 32, 128}),
+        linear_q(w, "linear_attn.in_proj_b", x),
+        linear_q(w, "linear_attn.in_proj_a", x));
+  };
+  auto [mixed, z, b, a] = proj();
   auto conv_in = mx::concatenate({state.conv, mixed}, 1);
   auto conv = silu(mx::conv1d(conv_in, w["linear_attn.conv1d.weight"], 1, 0, 1, kConvDim));
   const int total = conv_in.shape()[1];
@@ -373,6 +386,21 @@ Weights layer_weights(const std::unordered_map<std::string, mx::array>& all, int
   return out;
 }
 
+void fuse_gdn(std::unordered_map<std::string, mx::array>& all) {
+  for (int layer = 0; layer < kLayers; ++layer) {
+    const std::string p = "model.layers." + std::to_string(layer) + ".linear_attn.";
+    if (all.find(p + "in_proj_qkv.weight") == all.end()) continue;
+    for (const auto& suffix : {".weight", ".scales", ".biases"}) {
+      std::vector<mx::array> parts;
+      for (const auto& n : {"in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"}) {
+        parts.push_back(all.at(p + n + suffix));
+      }
+      all.insert_or_assign(p + "in_proj_all" + suffix,
+                           mx::concatenate(parts, 0));
+    }
+  }
+}
+
 void fuse_moe(std::unordered_map<std::string, mx::array>& all) {
   for (int layer = 0; layer < kLayers; ++layer) {
     const std::string p = "model.layers." + std::to_string(layer) + ".mlp.";
@@ -428,6 +456,7 @@ int main(int argc, char** argv) {
       for (auto& [k, v] : shard.first) all.emplace(k, std::move(v));
       std::cerr << "loaded shard " << i << "\n";
     }
+    fuse_gdn(all);
     fuse_moe(all);
     {
       auto info = mx::device_info();
