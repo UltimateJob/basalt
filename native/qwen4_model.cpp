@@ -110,17 +110,43 @@ mx::array inject_streams(const mx::array& h, const mx::array& x, const mx::array
 
 mx::array switch_glu(const mx::array& x, const mx::array& idx, const Weights& w) {
   auto x4 = mx::expand_dims(x, {-2, -3});
-  auto up = mx::gather_qmm(
-      x4, w["mlp.switch_mlp.up_proj.weight"], w["mlp.switch_mlp.up_proj.scales"],
-      w["mlp.switch_mlp.up_proj.biases"], std::nullopt, idx, true, 64, 4, "affine");
-  auto gate = mx::gather_qmm(
-      x4, w["mlp.switch_mlp.gate_proj.weight"], w["mlp.switch_mlp.gate_proj.scales"],
-      w["mlp.switch_mlp.gate_proj.biases"], std::nullopt, idx, true, 64, 4, "affine");
-  auto act = mx::multiply(silu(gate), up);
+  auto gu = mx::gather_qmm(
+      x4, w["mlp.switch_mlp.gate_up_proj.weight"], w["mlp.switch_mlp.gate_up_proj.scales"],
+      w["mlp.switch_mlp.gate_up_proj.biases"], std::nullopt, idx, true, 64, 4, "affine");
+  auto parts = mx::split(gu, 2, -1);
+  auto act = mx::multiply(silu(parts[1]), parts[0]);
   auto down = mx::gather_qmm(
       act, w["mlp.switch_mlp.down_proj.weight"], w["mlp.switch_mlp.down_proj.scales"],
       w["mlp.switch_mlp.down_proj.biases"], std::nullopt, idx, true, 64, 4, "affine");
   return mx::reshape(down, {1, x.shape()[1], kTopK, kHidden});
+}
+
+mx::array switch_glu_batched(const mx::array& x, const mx::array& idx,
+                               const Weights& w) {
+  auto flat = mx::flatten(idx);
+  auto bmm = [&](const mx::array& xin, const std::string& b) {
+    auto wb = mx::reshape(mx::take(w[b + ".weight"], flat, 0),
+                          {1, 1, kTopK, w[b + ".weight"].shape()[1],
+                           w[b + ".weight"].shape()[2]});
+    auto sb = mx::reshape(mx::take(w[b + ".scales"], flat, 0),
+                          {1, 1, kTopK, w[b + ".scales"].shape()[1],
+                           w[b + ".scales"].shape()[2]});
+    auto bb = mx::reshape(mx::take(w[b + ".biases"], flat, 0),
+                          {1, 1, kTopK, w[b + ".biases"].shape()[1],
+                           w[b + ".biases"].shape()[2]});
+    auto xb = xin;
+    if (xin.ndim() == 3) {
+      const int k = xin.shape()[2];
+      xb = mx::broadcast_to(mx::reshape(xin, {1, 1, 1, 1, k}),
+                            {1, 1, kTopK, 1, k});
+    }
+    return mx::quantized_matmul(xb, wb, sb, bb, true, 64, 4, "affine");
+  };
+  auto gu = bmm(x, "mlp.switch_mlp.gate_up_proj");
+  auto parts = mx::split(gu, 2, -1);
+  auto act = mx::multiply(silu(parts[1]), parts[0]);
+  auto down = bmm(act, "mlp.switch_mlp.down_proj");
+  return mx::reshape(down, {1, 1, kTopK, kHidden});
 }
 
 mx::array moe(const mx::array& x, const Weights& w) {
@@ -131,13 +157,13 @@ mx::array moe(const mx::array& x, const Weights& w) {
   idx = mx::slice(idx, {0, 0, 0}, {1, seq, kTopK});
   auto selected = mx::take_along_axis(logits, idx, -1);
   auto weight = mx::softmax(selected, -1);
-  auto experts = switch_glu(x, idx, w);
+  auto experts = seq == 1 ? switch_glu_batched(x, idx, w) : switch_glu(x, idx, w);
   auto out = mx::sum(
       mx::multiply(mx::astype(experts, mx::float32), mx::expand_dims(mx::astype(weight, mx::float32), -1)),
       2, false);
-  auto sg = linear_q(w, "mlp.shared_expert.gate_proj", x);
-  auto su = linear_q(w, "mlp.shared_expert.up_proj", x);
-  auto sact = mx::multiply(silu(sg), su);
+  auto sgu = linear_q(w, "mlp.shared_expert.gate_up_proj", x);
+  auto sparts = mx::split(sgu, 2, -1);
+  auto sact = mx::multiply(silu(sparts[0]), sparts[1]);
   auto sdown = linear_q(w, "mlp.shared_expert.down_proj", sact);
   auto sgate = mx::sigmoid(linear_q(w, "mlp.shared_expert_gate", x));
   auto experts_out = mx::astype(out, x.dtype());
@@ -260,6 +286,30 @@ Weights layer_weights(const std::unordered_map<std::string, mx::array>& all, int
   return out;
 }
 
+void fuse_moe(std::unordered_map<std::string, mx::array>& all) {
+  for (int layer = 0; layer < kLayers; ++layer) {
+    const std::string p = "model.layers." + std::to_string(layer) + ".mlp.";
+    for (const auto& suffix : {".weight", ".scales", ".biases"}) {
+      auto up = all.find(p + "switch_mlp.up_proj" + suffix);
+      auto gate = all.find(p + "switch_mlp.gate_proj" + suffix);
+      if (up == all.end() || gate == all.end()) continue;
+      all.insert_or_assign(p + "switch_mlp.gate_up_proj" + suffix,
+                           mx::concatenate({up->second, gate->second}, 1));
+      all.erase(up);
+      all.erase(gate);
+    }
+    for (const auto& suffix : {".weight", ".scales", ".biases"}) {
+      auto gate = all.find(p + "shared_expert.gate_proj" + suffix);
+      auto up = all.find(p + "shared_expert.up_proj" + suffix);
+      if (gate == all.end() || up == all.end()) continue;
+      all.insert_or_assign(p + "shared_expert.gate_up_proj" + suffix,
+                           mx::concatenate({gate->second, up->second}, 0));
+      all.erase(gate);
+      all.erase(up);
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -287,6 +337,7 @@ int main(int argc, char** argv) {
       for (auto& [k, v] : shard.first) all.emplace(k, std::move(v));
       std::cerr << "loaded shard " << i << "\n";
     }
+    fuse_moe(all);
     {
       auto info = mx::device_info();
       auto it = info.find("max_recommended_working_set_size");
@@ -329,6 +380,8 @@ int main(int argc, char** argv) {
                 << " mean " << mn.item<float>() << "\n";
     };
     if (debug) compare_state(0, h);
+
+
 
     std::vector<Weights> layer_ws;
     layer_ws.reserve(kLayers);

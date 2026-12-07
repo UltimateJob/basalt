@@ -75,7 +75,7 @@ and can be regenerated with `tools/qwen4_decode_ref.py`.
 | metric | Basalt C++ | reference engine | Python mlx-lm |
 |---|---:|---:|---:|
 | prefill (warm) | 0.97 s | 55 ms | ~62 ms |
-| decode | 21.1 tok/s | 140.5 tok/s | 56.8 tok/s |
+| decode | 40.5 tok/s | 140.5 tok/s | 56.8 tok/s |
 
 ### Expert gather kernel selection
 
@@ -110,21 +110,16 @@ next check is a Metal capture of the actual dispatched kernel name
 (`MTL_CAPTURE_ENABLED=1` is required for `start_capture`).
 
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
-Ablation on the same runner:
+The decode expert path now selects the eight expert weight blocks with one GPU
+`take` and evaluates them with a single batched `quantized_matmul` per
+projection. Gate/up are fused at load. This is bit-identical to the previous
+gather path on tested layers (max abs diff 0) and raised decode from 21.1 to
+40.5 tok/s while keeping the first eight tokens exact.
 
-| configuration | decode |
-|---|---:|
-| full model | 20.8–21.2 tok/s |
-| without attention (MoE + rest) | 25.4 tok/s |
-| without PLE | 21.3 tok/s |
-| without MoE (attention + rest) | 82.9 tok/s |
-
-MoE accounts for ~34 ms/token. Per-expert matmul experiments show that pure GPU
-work would be ~2.4 ms/token, but routing needs a CPU-visible top-k, so that
-path stalls on 39 synchronizations. Compiling the MoE graph and fusing
-gate/up projections did not improve end-to-end TPS. The next step needs a
-fused MoE Metal kernel with on-GPU index handling. Reference engine uses its
-own kernels, INT8 KV and DFlash2.
+Earlier ablation (before batching): full 21 tok/s, no MoE 82.9 tok/s, no
+attention 25.4, no PLE 21.3. Native `gather_qmm` was ~8x slower than the
+Python path; batching avoids that dispatch path entirely. Remaining gap to the
+reference engine is still open.
 
 ## Goal audit
 
