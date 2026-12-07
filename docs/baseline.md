@@ -46,6 +46,19 @@ the reliable win is prefill and total latency. At this scale decode is close to
 memory bandwidth, so the next meaningful gains require specialized kernels,
 batching, caching, and speculative decoding, not more Python removal.
 
+### Long-context probe (0.5B, repeated-token stress prompt, 64 generated tokens)
+
+| context | prefill native / baseline | decode native / baseline | match |
+|---:|---:|---:|---:|
+| 8K | 452.9 / 439.1 ms | 213.2 / 263.7 tok/s | 64/64 |
+| 16K | 1251.5 / 1213.1 ms | 141.9 / 192.7 tok/s | 63/64 |
+| 32K | 3898.9 / 3801.7 ms | 165.4 / 134.9 tok/s | 26/64 |
+
+Prefill stays close. Decode is 19–26% behind at 8K/16K, and the 32K output starts
+to diverge on the repeated-token stress prompt, so **long-context is not a
+baseline gate yet**. The next change is paged / in-place KV with INT8, plus a
+natural-text long-context correctness check.
+
 ## Reproduce
 
 ```bash

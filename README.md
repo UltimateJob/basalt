@@ -83,6 +83,9 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 BF16 0.5B：197.8 vs 200.8 tok/s。4-bit 是当前 TPS 的主要来源；模型变大后
 decode 与基线接近，优势主要来自 C++ 控制面和批量 prefill。
 
+长上下文探针（0.5B，64 token）：8K decode 213 vs 264 tok/s，16K 142 vs 193
+tok/s；prefill 基本持平。paged/in-place KV 是下一步。
+
 35B MoE / 长上下文 / 自研 Metal 内核仍在路线图上，细节见
 [docs/architecture.md](docs/architecture.md)；基线验收标准见
 [docs/baseline.md](docs/baseline.md)。

@@ -10,7 +10,7 @@ NATIVE := build/basalt-native
 SRC := src/main.cpp
 NATIVE_SRC := native/main.cpp
 
-.PHONY: all native bench-native bench-native-1.5b run studio clean
+.PHONY: all native bench-native bench-native-1.5b bench-context run studio clean
 
 all: $(BIN)
 
@@ -37,6 +37,11 @@ bench-native-1.5b: native
 	$(STUDIO_PY) bench/native_tps.py --model models/qwen2.5-1.5b-4bit \
 		--native $(NATIVE) --runs 3 --max-tokens 128 \
 		--out benchmarks/native_tps_1.5b.json
+
+bench-context: native
+	$(STUDIO_PY) bench/native_context.py --model models/qwen2.5-0.5b-4bit \
+		--native $(NATIVE) --contexts 8192,16384,32768 --gen 64 --runs 2 \
+		--out benchmarks/native_context.json
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app
