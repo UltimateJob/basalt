@@ -42,7 +42,15 @@ struct Weights {
 mx::array linear(const mx::array& x, const mx::array& w) {
   return mx::matmul(x, mx::transpose(w));
 }
-mx::array silu(const mx::array& x) { return mx::multiply(x, mx::sigmoid(x)); }
+auto silu_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::multiply(x, mx::sigmoid(x))};
+}, true);
+auto softplus_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::logaddexp(x, mx::zeros_like(x))};
+}, true);
+mx::array silu(const mx::array& x) { return silu_fn({x})[0]; }
 
 mx::array group_rms_norm(
     const mx::array& x, const mx::array& weight, int group, float eps) {
@@ -70,14 +78,14 @@ Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string
   auto normed = group_rms_norm(hyper, w[prefix + ".hc_norm.weight"], kHidden, kEps);
   auto down = linear(normed, w[prefix + ".input_mix_weight_down.weight"]);
   auto low = mx::slice(down, {0, 0, 0}, {1, seq, kLowRank});
-  low = mx::multiply(low, mx::array(1.0f / kHC));
+  low = mx::divide(low, mx::array(static_cast<float>(kHC)));
   auto up = linear(silu(low), w[prefix + ".input_mix_weight_up.weight"]);
   auto gates = mx::reshape(mx::sigmoid(up), {1, seq, kHC, kHidden});
   auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
   auto mixed = mx::mean(mx::multiply(gates, streams), 2, false);
   auto inject = mx::slice(down, {0, 0, kLowRank}, {1, seq, kLowRank + kHC});
   inject = mx::multiply(
-      mx::sigmoid(mx::multiply(inject, mx::array(1.0f / kHC))), mx::array(2.0f));
+      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC)))), mx::array(2.0f));
   return {mixed, inject};
 }
 
