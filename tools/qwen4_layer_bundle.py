@@ -20,12 +20,14 @@ sys.path.insert(0, str(MLX_LM))
 
 from mlx_lm.models.qwen4_exp.config import ModelArgs  # noqa: E402
 from mlx_lm.models.qwen4_exp.layers import DecoderLayer  # noqa: E402
+from mlx_lm.layers.attention import create_attention_mask  # noqa: E402
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=str(ROOT / "models/mlx-4bit"))
     ap.add_argument("--layer", type=int, default=3)
+    ap.add_argument("--length", type=int, default=1)
     ap.add_argument("--out", default="tests/qwen4/layer3")
     args = ap.parse_args()
     model_dir = Path(args.model)
@@ -73,11 +75,17 @@ def main() -> None:
     layer.eval()
 
     mx.random.seed(1234)
-    hidden = mx.random.normal((1, 1, qwen_args.text.hidden_size * qwen_args.text.hc_count)).astype(mx.bfloat16)
-    ids = mx.array([[9707]], dtype=mx.int32)
-    result = layer(hidden, mask=None, conv_mask=None, cache=None, ids=ids, positions=None)
+    hidden = mx.random.normal(
+        (1, args.length, qwen_args.text.hidden_size * qwen_args.text.hc_count)
+    ).astype(mx.bfloat16)
+    ids = mx.array([[1000 + i for i in range(args.length)]], dtype=mx.int32)
+    mask = create_attention_mask(hidden, cache=None)
+    result = layer(hidden, mask=mask, conv_mask=None, cache=None, ids=ids, positions=None)
     mx.eval(result)
-    mx.save_safetensors(str(out / "input.safetensors"), {"hidden": hidden, "ids": ids})
+    mx.save_safetensors(
+        str(out / "input.safetensors"),
+        {"hidden": hidden, "ids": ids},
+    )
     mx.save_safetensors(str(out / "expected.safetensors"), {"hidden": result})
     (out / "meta.json").write_text(json.dumps({
         "layer": args.layer,
@@ -85,6 +93,8 @@ def main() -> None:
         "hidden": qwen_args.text.hidden_size,
         "hc": qwen_args.text.hc_count,
         "weights": len(layer_weights),
+        "length": args.length,
+        "mask": str(mask),
         "shards": shards,
         "expected_shape": list(result.shape),
         "expected_mean": float(result.astype(mx.float32).mean()),

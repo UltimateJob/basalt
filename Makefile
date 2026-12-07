@@ -49,12 +49,14 @@ audit-qwen4:
 
 qwen4-bundle:
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --out tests/qwen4/layer3
+	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --length 8 --out tests/qwen4/layer3_seq8
 
 qwen4-layer:
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
 		native/qwen4_layer.cpp -L$(MLX_DIR)/lib -lmlx \
 		-Wl,-rpath,$(MLX_DIR)/lib -o build/qwen4-layer
 	./build/qwen4-layer tests/qwen4/layer3
+	./build/qwen4-layer tests/qwen4/layer3_seq8
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app

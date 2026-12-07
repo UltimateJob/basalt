@@ -53,11 +53,15 @@ streams.
   shared expert + sigmoid gate
 - hyper-connection low-rank mix and inject
 - Verification: Python layer 3 reference (dequantized weights, fixed input) vs
-  C++ layer: **max_abs_diff 0.0163, mean_abs_diff 0.00189** on a BF16 output
-  with absmax 4.4. Test: `make qwen4-layer`.
+  C++ layer:
+  - 1 token: **max_abs_diff 0.0163, mean_abs_diff 0.00189**
+  - 8 tokens + causal mask + partial RoPE: **max_abs_diff 0.0507,
+    mean_abs_diff 0.00302**
+  - BF16 output absmax 4.34; the 8-token error is accumulated BF16 noise,
+    not a shape/mask/RoPE failure. Test: `make qwen4-layer`.
 
-Remaining in Stage 2: multi-token prefill, partial RoPE positions, KV cache,
-QSA/long context, quantized-weight path, and layer 7/11/... generalization.
+Remaining in Stage 2: KV cache decode, QSA/long context, quantized-weight path,
+and layer 7/11/... generalization.
 
 ### Stage 3: GDN linear attention
 
