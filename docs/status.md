@@ -110,6 +110,12 @@ next check is a Metal capture of the actual dispatched kernel name
 (`MTL_CAPTURE_ENABLED=1` is required for `start_capture`).
 
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
+KV caches are preallocated and updated with `slice_update`, so decode no
+longer copies the whole prefix every token. A synthetic 8K prompt decodes at
+29.3 tok/s (short prompt: 40.5). A 30K prefill currently exhausts Metal
+memory because full attention has no sparse/QSA budget yet; that remains the
+next long-context requirement.
+
 The decode expert path now selects the eight expert weight blocks with one GPU
 `take` and evaluates them with a single batched `quantized_matmul` per
 projection. Gate/up are fused at load. This is bit-identical to the previous

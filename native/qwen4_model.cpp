@@ -41,9 +41,12 @@ struct Weights {
 };
 struct Hyper { mx::array mixed; mx::array inject; };
 struct KVCache {
-  mx::array keys = mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16);
-  mx::array values = mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16);
+  mx::array keys;
+  mx::array values;
   int offset = 0;
+  int capacity = 0;
+  KVCache() : keys(mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16)),
+              values(mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16)) {}
 };
 struct GDNState {
   mx::array conv = mx::zeros({1, kConvKernel - 1, kConvDim}, mx::bfloat16);
@@ -185,11 +188,34 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
                   {1, seq, kKVHeads, kHeadDim}), {0, 2, 1, 3});
   q = mx::fast::rope(q, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
   k = mx::fast::rope(k, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
-  if (cache.offset == 0) { cache.keys = k; cache.values = v; }
-  else { cache.keys = mx::concatenate({cache.keys, k}, 2); cache.values = mx::concatenate({cache.values, v}, 2); }
+  if (cache.capacity < cache.offset + seq) {
+    int cap = 4096;
+    while (cap < cache.offset + seq) cap *= 2;
+    auto keys = mx::zeros({1, kKVHeads, cap, kHeadDim}, mx::bfloat16);
+    auto values = mx::zeros({1, kKVHeads, cap, kHeadDim}, mx::bfloat16);
+    if (cache.capacity > 0) {
+      keys = mx::slice_update(keys, mx::slice(cache.keys, {0, 0, 0, 0},
+          {1, kKVHeads, cache.offset, kHeadDim}), {0, 0, 0, 0},
+          {1, kKVHeads, cache.offset, kHeadDim});
+      values = mx::slice_update(values, mx::slice(cache.values, {0, 0, 0, 0},
+          {1, kKVHeads, cache.offset, kHeadDim}), {0, 0, 0, 0},
+          {1, kKVHeads, cache.offset, kHeadDim});
+    }
+    cache.keys = keys;
+    cache.values = values;
+    cache.capacity = cap;
+  }
+  cache.keys = mx::slice_update(cache.keys, k, {0, 0, cache.offset, 0},
+                                {1, kKVHeads, cache.offset + seq, kHeadDim});
+  cache.values = mx::slice_update(cache.values, v, {0, 0, cache.offset, 0},
+                                  {1, kKVHeads, cache.offset + seq, kHeadDim});
   cache.offset += seq;
+  auto keys = mx::slice(cache.keys, {0, 0, 0, 0},
+                        {1, kKVHeads, cache.offset, kHeadDim});
+  auto values = mx::slice(cache.values, {0, 0, 0, 0},
+                          {1, kKVHeads, cache.offset, kHeadDim});
   auto out = mx::fast::scaled_dot_product_attention(
-      q, cache.keys, cache.values, kAttnScale, -1, seq > 1 ? "causal" : "");
+      q, keys, values, kAttnScale, -1, seq > 1 ? "causal" : "");
   out = mx::reshape(mx::transpose(out, {0, 2, 1, 3}), {1, seq, kHeads * kHeadDim});
   gate = mx::reshape(gate, {1, seq, kHeads * kHeadDim});
   return linear_q(w, "self_attn.o_proj", mx::multiply(out, mx::sigmoid(gate)));
@@ -353,10 +379,16 @@ int main(int argc, char** argv) {
       std::cerr << "weights evaluated\n";
     }
     auto input = mx::load_safetensors(dir + "/input.safetensors");
-    auto expected = mx::load_safetensors(dir + "/expected_logits.safetensors");
-    auto layer_states = mx::load_safetensors(dir + "/layer_states.safetensors");
-    auto route_ref = mx::load_safetensors(dir + "/router_idx.safetensors");
-    auto mlp_ref = mx::load_safetensors(dir + "/mlp_input.safetensors");
+    std::unordered_map<std::string, mx::array> empty_ref;
+    auto load_optional = [&](const std::string& name) {
+      auto path = dir + "/" + name;
+      if (!std::ifstream(path).good()) return empty_ref;
+      return mx::load_safetensors(path).first;
+    };
+    auto expected = std::make_pair(load_optional("expected_logits.safetensors"), empty_ref);
+    auto layer_states = std::make_pair(load_optional("layer_states.safetensors"), empty_ref);
+    auto route_ref = std::make_pair(load_optional("router_idx.safetensors"), empty_ref);
+    auto mlp_ref = std::make_pair(load_optional("mlp_input.safetensors"), empty_ref);
     auto ids_t = input.first.at("ids");
     mx::eval(ids_t);
     const int seq = ids_t.shape()[1];
@@ -578,6 +610,7 @@ int main(int argc, char** argv) {
         std::cerr << "dumped " << step_logits.size() << " steps to " << dump_logits_path << "\n";
       }
     }
+    if (expected.first.find("logits") == expected.first.end()) return 0;
     const auto& exp = expected.first.at("logits");
     auto expf = mx::astype(exp, mx::float32);
     mx::eval(expf);
