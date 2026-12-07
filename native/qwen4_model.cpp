@@ -28,6 +28,7 @@ constexpr int kKeyDim = 16 * 128, kValueDim = 32 * 128;
 constexpr int kConvDim = 2 * kKeyDim + kValueDim, kConvKernel = 4;
 constexpr int kPleDim = 2048, kPleHeads = 16, kPleHeadDim = 128, kPleConv = 9;
 int g_window = 0;
+bool g_sorted = false;
 constexpr int kEos = 248044, kVocab = 248320;
 const int64_t kPleSizes[16] = {10000019,10000079,10000103,10000121,10000139,10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,10000339};
 const int64_t kPleMults[3] = {23703573157769LL, 20109073645365LL, 8052911324071LL};
@@ -113,6 +114,32 @@ mx::array inject_streams(const mx::array& h, const mx::array& x, const mx::array
 }
 
 mx::array switch_glu(const mx::array& x, const mx::array& idx, const Weights& w) {
+  const int seq = x.shape()[1];
+  const int n = seq * kTopK;
+  if (n >= 64 && g_sorted) {
+    auto flat = mx::reshape(idx, {n});
+    auto order = mx::argsort(flat, 0);
+    auto inv = mx::argsort(order, 0);
+    auto sidx = mx::astype(mx::take(flat, order, 0), mx::uint32);
+    auto tokens = mx::floor_divide(order, mx::array(kTopK, mx::int32));
+    auto x2 = mx::reshape(
+        mx::take(mx::reshape(x, {1, seq, kHidden}), tokens, 1),
+        {n, 1, kHidden});
+    auto gu = mx::gather_qmm(
+        x2, w["mlp.switch_mlp.gate_up_proj.weight"],
+        w["mlp.switch_mlp.gate_up_proj.scales"],
+        w["mlp.switch_mlp.gate_up_proj.biases"], std::nullopt, sidx, true,
+        64, 4, "affine", std::nullopt, true);
+    auto parts = mx::split(gu, 2, -1);
+    auto act = mx::multiply(silu(parts[1]), parts[0]);
+    auto down = mx::gather_qmm(
+        act, w["mlp.switch_mlp.down_proj.weight"],
+        w["mlp.switch_mlp.down_proj.scales"],
+        w["mlp.switch_mlp.down_proj.biases"], std::nullopt, sidx, true,
+        64, 4, "affine", std::nullopt, true);
+    return mx::reshape(mx::take(down, inv, 0),
+                       {1, seq, kTopK, kHidden});
+  }
   auto x4 = mx::expand_dims(x, {-2, -3});
   auto gu = mx::gather_qmm(
       x4, w["mlp.switch_mlp.gate_up_proj.weight"], w["mlp.switch_mlp.gate_up_proj.scales"],
@@ -122,7 +149,7 @@ mx::array switch_glu(const mx::array& x, const mx::array& idx, const Weights& w)
   auto down = mx::gather_qmm(
       act, w["mlp.switch_mlp.down_proj.weight"], w["mlp.switch_mlp.down_proj.scales"],
       w["mlp.switch_mlp.down_proj.biases"], std::nullopt, idx, true, 64, 4, "affine");
-  return mx::reshape(down, {1, x.shape()[1], kTopK, kHidden});
+  return mx::reshape(down, {1, seq, kTopK, kHidden});
 }
 
 mx::array switch_glu_batched(const mx::array& x, const mx::array& idx,
@@ -374,6 +401,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--ablate-attn") ablate_attn = true;
     if (std::string(argv[i]) == "--ablate-ple") ablate_ple = true;
     if (std::string(argv[i]) == "--window" && i + 1 < argc) g_window = std::stoi(argv[i + 1]);
+    if (std::string(argv[i]) == "--unsorted") g_sorted = false;
+    if (std::string(argv[i]) == "--sorted") g_sorted = true;
   }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
@@ -434,6 +463,7 @@ int main(int argc, char** argv) {
                 << " mean " << mn.item<float>() << "\n";
     };
     if (debug) compare_state(0, h);
+
 
 
 

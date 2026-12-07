@@ -135,7 +135,13 @@ decode, not the model math itself.
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
 is required to approach the reference engine's TTFT. A 30K ablation shows the
 layer loop splits into MoE ~58 s, attention ~12 s and the rest ~21 s, so the
-next prefill target is the unsorted expert gather, not attention alone. `--window N` is an
+next prefill target is the unsorted expert gather, not attention alone.
+
+`--sorted` enables a grouped expert prefill path: it sorts token-expert pairs
+by expert and calls gather_qmm with sorted indices. On a 24K prompt this cuts
+prefill from ~80 s to ~31 s, but the greedy continuation diverges after six
+tokens (`7419\n[INST` instead of `7419\nThe quick`), so it is opt-in until
+the sorted kernel path is made numerically equivalent. `--window N` is an
 optional local-attention fast mode for decode; it is off by default because
 it cannot recover content-selected long-range keys.
 
