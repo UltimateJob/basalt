@@ -125,6 +125,11 @@ contexts runnable:
 Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
 instead of a second full-prompt pass.
 
+Reference measurements on the same 30K prompt (from the stored benchmark):
+cold TTFT 15.3–16.8 s and decode 241–243 tok/s, versus 91.7 s / 21 tok/s
+here. The gap is QSA sparse attention, a state cache and speculative
+decode, not the model math itself.
+
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
 is required to approach the reference engine's TTFT.
 
