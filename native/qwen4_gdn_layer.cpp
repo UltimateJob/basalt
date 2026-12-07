@@ -315,7 +315,6 @@ int main(int argc, char** argv) {
     auto hyper_ref = mx::load_safetensors(dir + "/hyper_intermediate.safetensors");
     auto hyper_cmp = [&](const char* name, const mx::array& v) {
       auto it = hyper_ref.first.find(name);
-      if (it == hyper_ref.first.end()) it = mx::load_safetensors(dir + "/sig_ref.safetensors").first.find(name);
       if (it == hyper_ref.first.end()) return;
       auto d = mx::astype(mx::abs(mx::subtract(v, it->second)), mx::float32);
       auto md = mx::max(d, false); auto mn = mx::mean(d, false); mx::eval(md, mn);
