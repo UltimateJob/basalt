@@ -451,6 +451,7 @@
       error: null,
       status: "starting engine…",
       streaming: true,
+      agent: !!state.settings.agent,
       model: currentModel()?.short || state.activeModel || "",
       time: nowTime(),
     };
@@ -525,6 +526,8 @@
     if (event === "meta") {
       assistant.model = data.model || assistant.model;
       assistant.status = "";
+      state.startedAt = performance.now();
+      state.firstTokenAt = null;
     } else if (event === "status") {
       assistant.status = data.phase === "loading" ? `loading ${data.model || "model"}…` : (data.phase || "");
     } else if (event === "reasoning") {
@@ -594,11 +597,17 @@
     const end = performance.now();
     const tokens = usage?.completion_tokens;
     const elapsed = (end - state.startedAt) / 1000;
-    const ttft = state.firstTokenAt != null ? (state.firstTokenAt - state.startedAt) / 1000 : null;
+    const ttft = !assistant.agent && state.firstTokenAt != null
+      ? (state.firstTokenAt - state.startedAt) / 1000
+      : null;
     let tps = null;
-    if (tokens && state.firstTokenAt != null) {
-      const decodeSeconds = (end - state.firstTokenAt) / 1000;
-      if (decodeSeconds > 0) tps = tokens / decodeSeconds;
+    if (tokens && elapsed > 0) {
+      if (assistant.agent) {
+        tps = tokens / elapsed;
+      } else if (state.firstTokenAt != null && tokens >= 8) {
+        const decodeSeconds = (end - state.firstTokenAt) / 1000;
+        if (decodeSeconds >= 0.05) tps = tokens / decodeSeconds;
+      }
     }
     return { ttft, tps, tokens, elapsed };
   }
