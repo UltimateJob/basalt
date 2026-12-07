@@ -122,6 +122,7 @@ contexts runnable:
 | 16K | 23.9 s | 23.6 tok/s |
 | 30K | 75.3 s | 19.5 tok/s |
 | 30K `--window 4096` | 69.9 s | 35.6 tok/s |
+| 30K `--window 8192` | 76.6 s | 28.3 tok/s |
 
 Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
 instead of a second full-prompt pass.
