@@ -202,12 +202,25 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
   auto q = mx::slice(qg, {0, 0, 0, 0}, {1, seq, kHeads, kHeadDim});
   auto gate = mx::slice(qg, {0, 0, 0, kHeadDim}, {1, seq, kHeads, 2 * kHeadDim});
   q = mx::transpose(rms_norm(q, w["self_attn.q_norm.weight"]), {0, 2, 1, 3});
-  auto k = mx::reshape(linear_q(w, "self_attn.k_proj", x),
-                       {1, seq, kKVHeads, kHeadDim});
+  auto kvpair = [&]() {
+    if (seq == 1) {
+      auto kv = linear_q(w, "self_attn.kv_proj", x);
+      return std::make_pair(
+          mx::reshape(mx::slice(kv, {0, 0, 0}, {1, 1, kKVHeads * kHeadDim}),
+                      {1, 1, kKVHeads, kHeadDim}),
+          mx::reshape(mx::slice(kv, {0, 0, kKVHeads * kHeadDim},
+                                {1, 1, 2 * kKVHeads * kHeadDim}),
+                      {1, 1, kKVHeads, kHeadDim}));
+    }
+    return std::make_pair(
+        mx::reshape(linear_q(w, "self_attn.k_proj", x),
+                    {1, seq, kKVHeads, kHeadDim}),
+        mx::reshape(linear_q(w, "self_attn.v_proj", x),
+                    {1, seq, kKVHeads, kHeadDim}));
+  };
+  auto [k, v] = kvpair();
   k = mx::transpose(rms_norm(k, w["self_attn.k_norm.weight"]), {0, 2, 1, 3});
-  auto v = mx::transpose(
-      mx::reshape(linear_q(w, "self_attn.v_proj", x),
-                  {1, seq, kKVHeads, kHeadDim}), {0, 2, 1, 3});
+  v = mx::transpose(v, {0, 2, 1, 3});
   q = mx::fast::rope(q, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
   k = mx::fast::rope(k, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
   if (cache.capacity < cache.offset + seq) {
@@ -386,6 +399,21 @@ Weights layer_weights(const std::unordered_map<std::string, mx::array>& all, int
   return out;
 }
 
+void fuse_kv(std::unordered_map<std::string, mx::array>& all) {
+  for (int layer = 0; layer < kLayers; ++layer) {
+    const std::string p = "model.layers." + std::to_string(layer) + ".self_attn.";
+    if (all.find(p + "k_proj.weight") == all.end()) continue;
+    for (const auto& suffix : {".weight", ".scales", ".biases"}) {
+      std::vector<mx::array> parts;
+      for (const auto& n : {"k_proj", "v_proj"}) {
+        parts.push_back(all.at(p + n + suffix));
+      }
+      all.insert_or_assign(p + "kv_proj" + suffix,
+                           mx::concatenate(parts, 0));
+    }
+  }
+}
+
 void fuse_gdn(std::unordered_map<std::string, mx::array>& all) {
   for (int layer = 0; layer < kLayers; ++layer) {
     const std::string p = "model.layers." + std::to_string(layer) + ".linear_attn.";
@@ -456,6 +484,7 @@ int main(int argc, char** argv) {
       for (auto& [k, v] : shard.first) all.emplace(k, std::move(v));
       std::cerr << "loaded shard " << i << "\n";
     }
+    fuse_kv(all);
     fuse_gdn(all);
     fuse_moe(all);
     {
