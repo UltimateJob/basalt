@@ -156,6 +156,11 @@ output: Paris, and the capital of England is London. The capital of Spain is
         Madrid. The capital of Italy is Rome.
 ```
 
+A 30K needle check (fact at the start, question at the end) returns the same
+eight greedy tokens as the Python model (`7419\nThe quick`). This verifies
+that chunked prefill, KV carry and PLE history preserve long-range recall
+even though native prefill is much slower.
+
 `--window N` switches long-context attention to a local window for a faster
 decode path (30K: ~35 tok/s with a 4K window) at the cost of dropping
 content-selected long-range keys; it is off by default.
