@@ -54,7 +54,15 @@ struct Weights {
 mx::array linear(const mx::array& x, const mx::array& w) {
   return mx::matmul(x, mx::transpose(w));
 }
-mx::array silu(const mx::array& x) { return mx::multiply(x, mx::sigmoid(x)); }
+auto silu_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::multiply(x, mx::sigmoid(x))};
+}, true);
+auto softplus_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::logaddexp(x, mx::zeros_like(x))};
+}, true);
+mx::array silu(const mx::array& x) { return silu_fn({x})[0]; }
 
 mx::array group_rms_norm(
     const mx::array& x, const mx::array& weight, int group, float eps) {
@@ -84,14 +92,14 @@ Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string
   auto normed = group_rms_norm(hyper, w[prefix + ".hc_norm.weight"], kHidden, kEps);
   auto down = linear(normed, w[prefix + ".input_mix_weight_down.weight"]);
   auto low = mx::slice(down, {0, 0, 0}, {1, seq, kLowRank});
-  low = mx::multiply(low, mx::array(1.0f / kHC));
+  low = mx::divide(low, mx::array(static_cast<float>(kHC)));
   auto up = linear(silu(low), w[prefix + ".input_mix_weight_up.weight"]);
   auto gates = mx::reshape(mx::sigmoid(up), {1, seq, kHC, kHidden});
   auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
   auto mixed = mx::mean(mx::multiply(gates, streams), 2, false);
   auto inject = mx::slice(down, {0, 0, kLowRank}, {1, seq, kLowRank + kHC});
   inject = mx::multiply(
-      mx::sigmoid(mx::multiply(inject, mx::array(1.0f / kHC))), mx::array(2.0f));
+      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC)))), mx::array(2.0f));
   return {mixed, inject};
 }
 
@@ -208,10 +216,8 @@ mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
 
   auto g = mx::exp(mx::negative(mx::multiply(
       mx::exp(mx::astype(w["linear_attn.A_log"], mx::float32)),
-      mx::logaddexp(mx::add(mx::astype(a, mx::float32),
-                            mx::astype(w["linear_attn.dt_bias"], mx::float32)),
-                    mx::zeros_like(a, mx::float32)))));
-  auto beta = mx::sigmoid(mx::astype(b, mx::float32));
+      softplus_fn({mx::add(a, w["linear_attn.dt_bias"])})[0])));
+  auto beta = mx::sigmoid(b);
   auto result = mx::fast::gated_delta_update(
       q, k, v, g, beta, state.recurrent, std::nullopt);
   auto y = result[0];
@@ -290,6 +296,15 @@ int main(int argc, char** argv) {
     mx::eval(h, expected);
 
     GDNState cache;
+    auto intermediate_file = dir + "/intermediates.safetensors";
+    auto intermediate = mx::load_safetensors(intermediate_file);
+    auto compare = [&](const char* name, const mx::array& value) {
+      auto it = intermediate.first.find(name);
+      if (it == intermediate.first.end()) return;
+      auto d = mx::astype(mx::abs(mx::subtract(value, it->second)), mx::float32);
+      auto md = mx::max(d, false); auto mn = mx::mean(d, false); mx::eval(md, mn);
+      std::cerr << name << " max " << md.item<float>() << " mean " << mn.item<float>() << "\n";
+    };
     auto ids_tensor = input_pair.first.at("ids");
     mx::eval(ids_tensor);
     std::vector<int> ids(ids_tensor.size());
@@ -297,10 +312,40 @@ int main(int argc, char** argv) {
     if (w.map.contains("ple.key_proj.weight")) {
       h = mx::add(h, ple_layer(h, ids, w, cache));
     }
+    auto hyper_ref = mx::load_safetensors(dir + "/hyper_intermediate.safetensors");
+    auto hyper_cmp = [&](const char* name, const mx::array& v) {
+      auto it = hyper_ref.first.find(name);
+      if (it == hyper_ref.first.end()) it = mx::load_safetensors(dir + "/sig_ref.safetensors").first.find(name);
+      if (it == hyper_ref.first.end()) return;
+      auto d = mx::astype(mx::abs(mx::subtract(v, it->second)), mx::float32);
+      auto md = mx::max(d, false); auto mn = mx::mean(d, false); mx::eval(md, mn);
+      std::cerr << "hyper " << name << " max " << md.item<float>() << " mean " << mn.item<float>() << "\n";
+    };
+    const int seq = h.shape()[1];
+    auto normed = group_rms_norm(h, w["attn_hyper_connection.hc_norm.weight"], kHidden, kEps);
+    hyper_cmp("normed", normed);
+    auto down = linear(normed, w["attn_hyper_connection.input_mix_weight_down.weight"]);
+    hyper_cmp("down", down);
+    auto low = mx::divide(mx::slice(down,{0,0,0},{1,seq,256}), mx::array(static_cast<float>(kHC)));
+    hyper_cmp("low", low);
+    auto sig = mx::astype(mx::sigmoid(mx::astype(low, mx::float32)), mx::bfloat16);
+    hyper_cmp("sig", sig);
+    auto raw = mx::multiply(low, sig); hyper_cmp("raw", raw);
+    auto ww = silu(low); hyper_cmp("w", ww);
+    auto up = linear(ww, w["attn_hyper_connection.input_mix_weight_up.weight"]); hyper_cmp("up", up);
     auto ah = gated_residual(h, w, "attn_hyper_connection");
-    h = inject_streams(h, gdn(ah.mixed, w, cache), ah.inject);
+    hyper_cmp("mixed", ah.mixed);
+    hyper_cmp("inject", ah.inject);
+    auto gdn_out = gdn(ah.mixed, w, cache);
+    compare("gdn", gdn_out);
+    h = inject_streams(h, gdn_out, ah.inject);
+    compare("h2", h);
     auto mh = gated_residual(h, w, "mlp_hyper_connection");
-    h = inject_streams(h, moe(mh.mixed, w), mh.inject);
+    compare("mlp_hc", mh.mixed);
+    auto moe_out = moe(mh.mixed, w);
+    compare("moe", moe_out);
+    h = inject_streams(h, moe_out, mh.inject);
+    compare("h3", h);
     mx::eval(h);
 
     auto diff = mx::astype(mx::abs(mx::subtract(h, expected)), mx::float32);

@@ -105,9 +105,16 @@ checkpoint, and assembly of all 40 layers.
   - h40 max 2.24 / mean 0.113
   - last-token logits top5 differ; top1 C++ 23352 vs Python 227213
 - This is **not** an accepted model forward yet. The per-layer BF16/MoE
-  numerical path accumulates until expert routing flips. Next: align the
-  quantized op order (argpartition/gather_qmm/float32 accumulation) and
-  compare router indices per layer before claiming Qwen4 runs.
+  numerical path accumulates until expert routing flips.
+- Router diagnosis: layer 0 already has 1/32 top-k mismatches; MoE input
+  max difference 0.019. Layer 0 hyper-connection `normed` and `down` are
+  exact; `silu/sigmoid` on BF16 differ by 1–2 ULP, and that is enough to
+  flip near-tied experts.
+- C++/Python both run MLX on GPU, but the elementwise activation path still
+  rounds differently (Python `nn.silu` / `mx.sigmoid` vs C++ ops). This is
+  the current blocker, not a missing layer.
+- Next: choose a single precision policy (match Python's activation kernels
+  exactly, or run the correctness reference in float32) before performance work.
 - Runner: `make qwen4-model` (prints per-layer error and exit status).
 
 ### Stage 6: performance

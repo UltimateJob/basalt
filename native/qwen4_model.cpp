@@ -70,7 +70,15 @@ mx::array expert_linear(const Weights& w, const std::string& name, int expert,
   auto qb = mx::take(w[name + ".biases"], expert, 0);
   return mx::quantized_matmul(x, qw, qs, qb, true, 64, 4, "affine");
 }
-mx::array silu(const mx::array& x) { return mx::multiply(x, mx::sigmoid(x)); }
+auto silu_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::multiply(x, mx::sigmoid(x))};
+}, true);
+auto softplus_fn = mx::compile([](const std::vector<mx::array>& v) {
+  auto x = v[0];
+  return std::vector<mx::array>{mx::logaddexp(x, mx::zeros_like(x))};
+}, true);
+mx::array silu(const mx::array& x) { return silu_fn({x})[0]; }
 mx::array group_rms_norm(const mx::array& x, const mx::array& w, int group) {
   auto shape = x.shape();
   const int seq = shape[1];
@@ -93,8 +101,9 @@ Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string
   auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
   auto mixed = mx::mean(mx::multiply(gates, streams), 2, false);
   auto inject = mx::slice(down, {0, 0, kLowRank}, {1, seq, kLowRank + kHC});
-  inject = mx::multiply(mx::sigmoid(mx::multiply(inject, mx::array(1.0f / kHC))),
-                        mx::array(2.0f));
+  inject = mx::multiply(
+      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC)))),
+      mx::array(2.0f));
   return {mixed, inject};
 }
 mx::array inject_streams(const mx::array& h, const mx::array& x, const mx::array& inj) {
@@ -184,10 +193,8 @@ mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
   k = mx::multiply(mx::fast::rms_norm(k, std::nullopt, re), mx::array(inv));
   auto g = mx::exp(mx::negative(mx::multiply(
       mx::exp(mx::astype(w["linear_attn.A_log"], mx::float32)),
-      mx::logaddexp(mx::add(mx::astype(a, mx::float32),
-                            mx::astype(w["linear_attn.dt_bias"], mx::float32)),
-                    mx::zeros_like(a, mx::float32)))));
-  auto beta = mx::sigmoid(mx::astype(b, mx::float32));
+      softplus_fn({mx::add(a, w["linear_attn.dt_bias"])})[0])));
+  auto beta = mx::sigmoid(b);
   auto result = mx::fast::gated_delta_update(q, k, v, g, beta, state.recurrent, std::nullopt);
   auto y = result[0];
   state.recurrent = result[1];
@@ -275,6 +282,8 @@ int main(int argc, char** argv) {
     auto input = mx::load_safetensors(dir + "/input.safetensors");
     auto expected = mx::load_safetensors(dir + "/expected_logits.safetensors");
     auto layer_states = mx::load_safetensors(dir + "/layer_states.safetensors");
+    auto route_ref = mx::load_safetensors(dir + "/router_idx.safetensors");
+    auto mlp_ref = mx::load_safetensors(dir + "/mlp_input.safetensors");
     auto ids_t = input.first.at("ids");
     mx::eval(ids_t);
     const int seq = ids_t.shape()[1];
@@ -312,6 +321,25 @@ int main(int argc, char** argv) {
         h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
       }
       auto mh = gated_residual(h, w, "mlp_hyper_connection");
+      {
+        auto logits = mx::astype(
+            linear_q(w, "mlp.gate", mx::astype(mh.mixed, mx::float32)), mx::float32);
+        auto idx = mx::argpartition(mx::negative(logits), kTopK - 1, -1);
+        idx = mx::slice(idx, {0, 0, 0}, {1, seq, kTopK});
+        auto flat_idx = mx::reshape(idx, {seq * kTopK});
+        mx::eval(flat_idx);
+        auto exp_idx = mx::slice(route_ref.first.at("idx"), {layer, 0}, {layer + 1, seq * kTopK});
+        mx::eval(exp_idx);
+        const int* a = flat_idx.data<int>();
+        const int* b = exp_idx.data<int>();
+        int mism = 0;
+        for (int k = 0; k < seq * kTopK; ++k) if (a[k] != b[k]) ++mism;
+        auto exp_x = mx::slice(mlp_ref.first.at("x"), {layer, 0, 0, 0}, {layer + 1, 1, seq, kHidden});
+        auto d = mx::astype(mx::abs(mx::subtract(mh.mixed, exp_x)), mx::float32);
+        auto dm = mx::max(d, false); mx::eval(dm);
+        std::cerr << "router " << layer << " mism " << mism << "/" << seq * kTopK
+                  << " input_max " << dm.item<float>() << "\n";
+      }
       h = inject_streams(h, moe(mh.mixed, w), mh.inject);
       h.eval();
       compare_state(layer + 1, h);
@@ -328,7 +356,7 @@ int main(int argc, char** argv) {
     }
     auto normed = group_rms_norm(h, mixer["hc_norm.weight"], kHidden);
     auto down = linear_q(mixer, "input_mix_weight_down", normed);
-    auto low = mx::multiply(mx::slice(down, {0, 0, 0}, {1, seq, kLowRank}), mx::array(1.0f / kHC));
+    auto low = mx::divide(mx::slice(down, {0, 0, 0}, {1, seq, kLowRank}), mx::array(static_cast<float>(kHC)));
     auto up = linear_q(mixer, "input_mix_weight_up", silu(low));
     auto gates = mx::reshape(mx::sigmoid(up), {1, seq, kHC, kHidden});
     auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
