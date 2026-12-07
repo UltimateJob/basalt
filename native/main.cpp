@@ -1,8 +1,10 @@
 // Basalt Native: a small, config-driven transformer runtime on MLX's Metal
 // backend. This is the first graph/runtime milestone; kernels can later be
 // replaced one op at a time without changing the model code.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -16,6 +18,8 @@
 #include <mlx/fast.h>
 #include <mlx/io.h>
 #include <mlx/mlx.h>
+
+#include "basalt/version.hpp"
 
 namespace mx = mlx::core;
 
@@ -32,7 +36,40 @@ struct Config {
   int max_seq = 512;
   float eps = 1e-6f;
   float rope_theta = 1000000.0f;
+  int quant_group = 64;
+  int quant_bits = 4;
 };
+
+Config load_config(const std::string& path) {
+  Config cfg;
+  std::ifstream file(path);
+  if (!file) {
+    return cfg;
+  }
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  auto number = [&](const std::string& key, double fallback) {
+    auto pos = text.find("\"" + key + "\"");
+    if (pos == std::string::npos) return fallback;
+    pos = text.find(':', pos);
+    if (pos == std::string::npos) return fallback;
+    const char* begin = text.c_str() + pos + 1;
+    char* end = nullptr;
+    double value = std::strtod(begin, &end);
+    return end == begin ? fallback : value;
+  };
+  cfg.hidden = static_cast<int>(number("hidden_size", cfg.hidden));
+  cfg.layers = static_cast<int>(number("num_hidden_layers", cfg.layers));
+  cfg.heads = static_cast<int>(number("num_attention_heads", cfg.heads));
+  cfg.kv_heads = static_cast<int>(number("num_key_value_heads", cfg.heads));
+  cfg.intermediate = static_cast<int>(number("intermediate_size", cfg.intermediate));
+  cfg.vocab = static_cast<int>(number("vocab_size", cfg.vocab));
+  cfg.eps = static_cast<float>(number("rms_norm_eps", cfg.eps));
+  cfg.rope_theta = static_cast<float>(number("rope_theta", cfg.rope_theta));
+  cfg.head_dim = static_cast<int>(number("head_dim", cfg.hidden / cfg.heads));
+  cfg.quant_group = static_cast<int>(number("group_size", cfg.quant_group));
+  cfg.quant_bits = static_cast<int>(number("bits", cfg.quant_bits));
+  return cfg;
+}
 
 struct Cache {
   mx::array keys;
@@ -246,8 +283,8 @@ class Qwen2Runtime {
           quantized->second.scales,
           quantized->second.biases,
           true,
-          64,
-          4,
+          cfg_.quant_group,
+          cfg_.quant_bits,
           "affine");
     } else {
       out = mx::matmul(x, transposed(prefix + ".weight"));
@@ -268,8 +305,8 @@ class Qwen2Runtime {
           quantized->second.scales,
           quantized->second.biases,
           true,
-          64,
-          4,
+          cfg_.quant_group,
+          cfg_.quant_bits,
           "affine");
     }
     return mx::matmul(x, transposed("model.embed_tokens.weight"));
@@ -326,7 +363,8 @@ class Qwen2Runtime {
     auto embed_s = weights_.at("model.embed_tokens.scales");
     auto embed_b = weights_.at("model.embed_tokens.biases");
     embed_ = mx::dequantize(
-        embed_q, embed_s, embed_b, 64, 4, "affine", std::nullopt, mx::float16);
+        embed_q, embed_s, embed_b, cfg_.quant_group, cfg_.quant_bits, "affine",
+        std::nullopt, mx::float16);
     embed_.eval();
     final_norm_ = weights_.at("model.norm.weight");
     qweights_.emplace("lm_head", QLinear{embed_q, embed_s, embed_b});
@@ -418,13 +456,28 @@ double now_ms() {
 
 int main(int argc, char** argv) {
   std::string model;
+  std::string config_path;
   std::string token_text;
   int max_tokens = 64;
-  Config cfg;
+  int context = 0;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--model" && i + 1 < argc) {
       model = argv[++i];
+    } else if (arg == "--config" && i + 1 < argc) {
+      config_path = argv[++i];
+    }
+  }
+  if (config_path.empty() && !model.empty()) {
+    config_path = model + "/config.json";
+  }
+  Config cfg = load_config(config_path);
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg == "--model" && i + 1 < argc) {
+      model = argv[++i];
+    } else if (arg == "--config" && i + 1 < argc) {
+      config_path = argv[++i];
     } else if (arg == "--tokens" && i + 1 < argc) {
       token_text = argv[++i];
     } else if (arg == "--max-tokens" && i + 1 < argc) {
@@ -447,10 +500,14 @@ int main(int argc, char** argv) {
       cfg.rope_theta = std::stof(argv[++i]);
     } else if (arg == "--eps" && i + 1 < argc) {
       cfg.eps = std::stof(argv[++i]);
+    } else if (arg == "--context" && i + 1 < argc) {
+      context = std::stoi(argv[++i]);
+    } else if (arg == "--version") {
+      std::cout << "basalt-native " << basalt::kVersion << "\n";
+      return 0;
     } else if (arg == "--help") {
       std::cout << "usage: basalt-native --model DIR --tokens 1,2,3 --max-tokens N "
-                   "[--hidden N --layers N --heads N --kv-heads N --head-dim N "
-                   "--intermediate N --vocab N]\n";
+                   "[--context N] [--hidden N --layers N ...]\n";
       return 0;
     }
   }
@@ -461,7 +518,7 @@ int main(int argc, char** argv) {
 
   try {
     auto prompt = parse_tokens(token_text);
-    cfg.max_seq = static_cast<int>(prompt.size()) + max_tokens + 8;
+    cfg.max_seq = std::max(context, static_cast<int>(prompt.size()) + max_tokens + 8);
     Qwen2Runtime model_runtime(model, cfg);
 
     // Compile the prefill and pipelined decode graph before measuring.

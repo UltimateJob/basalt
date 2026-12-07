@@ -53,6 +53,7 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 
 `native/` 是一个 C++20 + MLX Metal 后端的最小原生运行时，不是 Python 包装层：
 
+- 直接读取模型目录的 `config.json`，自动加载 dense 维度
 - 直接加载 MLX affine 4-bit safetensors（uint32 + scales/biases）
 - 预打包 QKV / gate-up 权重
 - GQA 直通 attention，不做 K/V 复制
@@ -63,27 +64,28 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 
 | metric | Basalt Native | mlx-lm | delta |
 |---|---:|---:|---:|
-| decode TPS | **440.0** | 433.2 | **+1.6%** |
-| total TPS | **438.3** | 424.3 | **+3.3%** |
-| prefill | **3.4 ms** | 8.5 ms | **2.5x** |
-| prompt TPS | **1470.4** | 592.4 | **2.48x** |
+| decode TPS | **435.7** | 426.2 | **+2.2%** |
+| total TPS | **434.1** | 416.9 | **+4.1%** |
+| prefill | **3.4 ms** | 9.0 ms | **2.7x** |
+| prompt TPS | **1494.5** | 575.6 | **2.6x** |
 | 输出一致性 | 128/128 | 128/128 | exact |
 
 1.5B 4-bit（同 harness，128 tokens）：
 
 | metric | Basalt Native | mlx-lm | delta |
 |---|---:|---:|---:|
-| decode TPS | 202.8 | 204.7 | -0.9% |
-| total TPS | **202.3** | 201.3 | **+0.5%** |
-| prefill | **6.3 ms** | 15.5 ms | **2.5x** |
-| prompt TPS | **815.9** | 323.2 | **2.5x** |
+| decode TPS | 202.4 | 205.0 | -1.3% |
+| total TPS | **202.0** | 201.2 | **+0.4%** |
+| prefill | **6.5 ms** | 16.8 ms | **2.6x** |
+| prompt TPS | **793.5** | 298.0 | **2.66x** |
 | 输出一致性 | 128/128 | 128/128 | exact |
 
 BF16 0.5B：197.8 vs 200.8 tok/s。4-bit 是当前 TPS 的主要来源；模型变大后
 decode 与基线接近，优势主要来自 C++ 控制面和批量 prefill。
 
 35B MoE / 长上下文 / 自研 Metal 内核仍在路线图上，细节见
-[docs/architecture.md](docs/architecture.md)。
+[docs/architecture.md](docs/architecture.md)；基线验收标准见
+[docs/baseline.md](docs/baseline.md)。
 
 ## Stack (proposed)
 
@@ -106,6 +108,7 @@ decode 与基线接近，优势主要来自 C++ 控制面和批量 prefill。
 
 ## Status
 
+- Baseline tag：`v0.1.0-baseline`（dense 0.5B/1.5B 4-bit）
 - `basalt` CLI：可编译
 - Basalt Native：0.5B dense 4-bit decode / prefill 可运行
 - Studio：可运行（模型后端适配器：MLX / llama.cpp）

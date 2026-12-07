@@ -13,20 +13,20 @@ Prompt: `The capital of France is` (5 tokens), 128 generated tokens, greedy.
 
 | metric | Basalt Native | mlx-lm | delta |
 |---|---:|---:|---:|
-| decode TPS | **440.0** | 433.2 | **+1.6%** |
-| total TPS (incl. prefill) | **438.3** | 424.3 | **+3.3%** |
-| prefill | **3.4 ms** | 8.5 ms | **2.5x faster** |
-| prompt TPS | **1470.4** | 592.4 | **2.48x** |
+| decode TPS | **435.7** | 426.2 | **+2.2%** |
+| total TPS (incl. prefill) | **434.1** | 416.9 | **+4.1%** |
+| prefill | **3.4 ms** | 9.0 ms | **2.7x faster** |
+| prompt TPS | **1494.5** | 575.6 | **2.6x** |
 | 128-token sequence | identical | identical | 128/128 |
 
 A second dense model, Qwen2.5-1.5B-4bit (same harness, 128 tokens):
 
 | metric | Basalt Native | mlx-lm | delta |
 |---|---:|---:|---:|
-| decode TPS | 202.8 | 204.7 | -0.9% |
-| total TPS | **202.3** | 201.3 | **+0.5%** |
-| prefill | **6.3 ms** | 15.5 ms | **2.5x** |
-| prompt TPS | **815.9** | 323.2 | **2.5x** |
+| decode TPS | 202.4 | 205.0 | -1.3% |
+| total TPS | **202.0** | 201.2 | **+0.4%** |
+| prefill | **6.5 ms** | 16.8 ms | **2.6x** |
+| prompt TPS | **793.5** | 298.0 | **2.66x** |
 | 128-token sequence | identical | identical | 128/128 |
 
 BF16 0.5B: 197.8 tok/s native vs 200.8 tok/s mlx-lm.
@@ -98,8 +98,9 @@ pipelined decode, C++ control, observability). Custom kernels are the next layer
   rope, norm, quantization, vision.
 - `Op` graph: shape-specialized and fused at load time; no Python in the hot path.
 - Families: dense GQA, MoE, linear attention, sliding window, multimodal.
-- v0.1 is a hand-written dense Qwen2 graph with dimension flags (0.5B / 1.5B
-  verified); v0.2 moves it to a config/spec interpreter.
+- v0.1 is a hand-written dense Qwen2 graph whose dimensions come from
+  `config.json`; 0.5B and 1.5B are verified. v0.2 moves it to a generic
+  spec interpreter.
 
 ### 3.2 Weight store and quantization
 
@@ -200,7 +201,7 @@ numbers, and records the matching prefix length.
 ## 6. Near-term milestones
 
 1. **Native v0.2 (dense)**
-   - model spec from config; 3B and other dense families
+   - 3B and other dense families from the same spec loader
    - layer-specialized weights; remove per-token string/map work
    - KV INT8; 8K/32K decode
    - OpenAI server endpoint; Studio talks to Native

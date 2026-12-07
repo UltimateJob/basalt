@@ -22,7 +22,7 @@ native: $(NATIVE)
 
 $(NATIVE): $(NATIVE_SRC)
 	@mkdir -p build
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -I$(MLX_DIR)/include \
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
 		$(NATIVE_SRC) -L$(MLX_DIR)/lib -lmlx \
 		-Wl,-rpath,$(MLX_DIR)/lib -o $(NATIVE)
 
@@ -36,7 +36,6 @@ bench-native: native
 bench-native-1.5b: native
 	$(STUDIO_PY) bench/native_tps.py --model models/qwen2.5-1.5b-4bit \
 		--native $(NATIVE) --runs 3 --max-tokens 128 \
-		--native-args "--hidden 1536 --layers 28 --heads 12 --kv-heads 2 --head-dim 128 --intermediate 8960 --vocab 151936" \
 		--out benchmarks/native_tps_1.5b.json
 
 studio:
