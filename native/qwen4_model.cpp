@@ -28,7 +28,8 @@ constexpr int kKeyDim = 16 * 128, kValueDim = 32 * 128;
 constexpr int kConvDim = 2 * kKeyDim + kValueDim, kConvKernel = 4;
 constexpr int kPleDim = 2048, kPleHeads = 16, kPleHeadDim = 128, kPleConv = 9;
 int g_window = 0;
-bool g_sorted = false;
+int g_chunk = 0;
+bool g_sorted = true;
 constexpr int kEos = 248044, kVocab = 248320;
 const int64_t kPleSizes[16] = {10000019,10000079,10000103,10000121,10000139,10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,10000339};
 const int64_t kPleMults[3] = {23703573157769LL, 20109073645365LL, 8052911324071LL};
@@ -269,7 +270,7 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
   return linear_q(w, "self_attn.o_proj", mx::multiply(out, mx::sigmoid(gate)));
 }
 
-mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
+mx::array gdn_core(const mx::array& x, const Weights& w, GDNState& state) {
   const int seq = x.shape()[1];
   auto mixed = linear_q(w, "linear_attn.in_proj_qkv", x);
   auto z = mx::reshape(linear_q(w, "linear_attn.in_proj_z", x), {1, seq, 32, 128});
@@ -297,6 +298,18 @@ mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
       mx::fast::rms_norm(y, w["linear_attn.norm.weight"], kEps),
       mx::sigmoid(mx::astype(z, mx::float32))), mx::bfloat16);
   return linear_q(w, "linear_attn.out_proj", mx::reshape(y, {1, seq, kValueDim}));
+}
+
+mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
+  const int seq = x.shape()[1];
+  if (seq <= 4096) return gdn_core(x, w, state);
+  std::vector<mx::array> parts;
+  for (int s0 = 0; s0 < seq; s0 += 4096) {
+    const int s1 = std::min(seq, s0 + 4096);
+    parts.push_back(gdn_core(
+        mx::slice(x, {0, s0, 0}, {1, s1, x.shape()[2]}), w, state));
+  }
+  return mx::concatenate(parts, 1);
 }
 
 mx::array ple(const mx::array& hidden, const std::vector<int>& ids,
@@ -403,6 +416,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--window" && i + 1 < argc) g_window = std::stoi(argv[i + 1]);
     if (std::string(argv[i]) == "--unsorted") g_sorted = false;
     if (std::string(argv[i]) == "--sorted") g_sorted = true;
+    if (std::string(argv[i]) == "--chunk" && i + 1 < argc) g_chunk = std::stoi(argv[i + 1]);
   }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
@@ -505,7 +519,7 @@ int main(int argc, char** argv) {
     }
 
     const auto t_start = std::chrono::steady_clock::now();
-    const int chunk = std::min(seq, 8192);
+    const int chunk = g_chunk > 0 ? std::min(seq, g_chunk) : seq;
     for (int p0 = 0; p0 < seq; p0 += chunk) {
       const int p1 = std::min(seq, p0 + chunk);
       std::vector<int> chunk_ids(ids.begin() + p0, ids.begin() + p1);

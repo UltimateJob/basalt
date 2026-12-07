@@ -9,11 +9,11 @@ All measurements on the same Mac, same MLX 4-bit checkpoint unless noted.
 | 4 | Basalt native | ~1.0 s | 41–42 tok/s |
 | 4 | Python mlx-lm | ~0.06 s | 56.8 tok/s |
 | 4 | stored reference benchmark | 55 ms | 140.5 tok/s |
-| 8K | Basalt native | ~11 s | 26–32 tok/s |
-| 16K | Basalt native | 23.9 s | 20–23 tok/s |
-| 30K | Basalt native (exact) | ~80 s | 19–22 tok/s |
-| 30K | Basalt native (`--sorted`) | ~31 s | ~22 tok/s |
-| 30K | Basalt native (`--window 4096`) | ~70 s | 35.6 tok/s |
+| 8K | Basalt native | ~8 s | 33 tok/s |
+| 16K | Basalt native | ~18 s | 23 tok/s |
+| 24K | Basalt native | ~42 s | 25 tok/s |
+| 30K | Basalt native | ~42 s | 21 tok/s |
+| 30K | Basalt native (`--window 4096`) | ~35 s | 35.6 tok/s |
 | 30K | Python mlx-lm | ~20–34 s | — |
 | 30K | stored reference benchmark | 15.3–16.8 s | 241–243 tok/s |
 
@@ -34,9 +34,9 @@ All measurements on the same Mac, same MLX 4-bit checkpoint unless noted.
 
 1. Decode is single-token. The reference uses MTP/DFlash2; without a draft
    model the native engine cannot reach its 140–240 tok/s.
-2. 30K prefill is still O(N^2) in full attention and pays per-chunk expert
-   gather. `--sorted` cuts prefill from ~80 s to ~31 s but changes late
-   greedy tokens because the sorted kernel rounds differently; it is opt-in.
+2. 30K prefill is still O(N^2) in full attention. The single-pass global
+   expert sort plus GDN sub-chunking cuts it to ~42 s and keeps the 24K
+   needle output aligned with Python.
 3. QSA indexer selection is not implemented; `--window N` is a local-attention
    approximation, not a content-selected sparse path.
 4. DFlash2 draft loading is unsupported by the available Python runtime

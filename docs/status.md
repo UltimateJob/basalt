@@ -118,11 +118,11 @@ contexts runnable:
 | context | prefill | decode |
 |---|---:|---:|
 | 4 | ~1.0 s | 42 tok/s |
-| 8K | ~8 s | 26 tok/s |
-| 16K | 23.9 s | 23.6 tok/s |
-| 30K | 75.3 s | 19.5 tok/s |
-| 30K `--window 4096` | 69.9 s | 35.6 tok/s |
-| 30K `--window 8192` | 76.6 s | 28.3 tok/s |
+| 8K | ~8 s | 33 tok/s |
+| 16K | ~18 s | 23 tok/s |
+| 24K | ~42 s | 25 tok/s |
+| 30K | ~42 s | 21 tok/s |
+| 30K `--window 4096` | ~35 s | 35.6 tok/s |
 
 Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
 instead of a second full-prompt pass.
@@ -137,11 +137,11 @@ is required to approach the reference engine's TTFT. A 30K ablation shows the
 layer loop splits into MoE ~58 s, attention ~12 s and the rest ~21 s, so the
 next prefill target is the unsorted expert gather, not attention alone.
 
-`--sorted` enables a grouped expert prefill path: it sorts token-expert pairs
-by expert and calls gather_qmm with sorted indices. On a 24K prompt this cuts
-prefill from ~80 s to ~31 s, but the greedy continuation diverges after six
-tokens (`7419\n[INST` instead of `7419\nThe quick`), so it is opt-in until
-the sorted kernel path is made numerically equivalent. `--window N` is an
+Prefill now runs the whole prompt as one pass, with GDN internally sub-chunked
+to bound memory, per-layer evaluation, and token-expert pairs sorted globally
+by expert. This removes per-chunk attention recomputation and matches Python
+on the 24K needle prompt (`7419\nThe quick`) while roughly halving prefill
+time. `--unsorted` keeps the old path for comparison. `--window N` is an
 optional local-attention fast mode for decode; it is off by default because
 it cannot recover content-selected long-range keys.
 
