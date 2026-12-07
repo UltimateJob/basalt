@@ -29,6 +29,8 @@ def main() -> None:
     ap.add_argument("--model", default=str(ROOT / "models/mlx-4bit"))
     ap.add_argument("--layer", type=int, default=3)
     ap.add_argument("--length", type=int, default=1)
+    ap.add_argument("--dequantize", action="store_true")
+    ap.add_argument("--quantized-ple", action="store_true")
     ap.add_argument("--out", default="tests/qwen4/layer3")
     args = ap.parse_args()
     model_dir = Path(args.model)
@@ -54,17 +56,25 @@ def main() -> None:
     group = config.get("quantization", {}).get("group_size", 64)
     bits = config.get("quantization", {}).get("bits", 4)
     layer_weights = {}
-    for key, value in raw.items():
-        if key.endswith(".scales") or key.endswith(".biases"):
-            continue
-        scales = raw.get(key[:-7] + ".scales")
-        biases = raw.get(key[:-7] + ".biases")
-        if scales is not None and biases is not None:
-            value = mx.dequantize(
-                value, scales, biases,
-                group_size=group, bits=bits, mode="affine", dtype=mx.bfloat16,
-            )
-        layer_weights[key] = value
+    if args.dequantize or args.quantized_ple:
+        for key, value in raw.items():
+            if key.endswith(".scales") or key.endswith(".biases"):
+                continue
+            if args.quantized_ple and "ple_embedding.ngram_embedding." in key:
+                layer_weights[key] = value
+                layer_weights[key[:-7] + ".scales"] = raw[key[:-7] + ".scales"]
+                layer_weights[key[:-7] + ".biases"] = raw[key[:-7] + ".biases"]
+                continue
+            scales = raw.get(key[:-7] + ".scales")
+            biases = raw.get(key[:-7] + ".biases")
+            if scales is not None and biases is not None:
+                value = mx.dequantize(
+                    value, scales, biases,
+                    group_size=group, bits=bits, mode="affine", dtype=mx.bfloat16,
+                )
+            layer_weights[key] = value
+    else:
+        layer_weights = raw
     del raw
     mx.clear_cache()
 
@@ -72,6 +82,22 @@ def main() -> None:
 
     qwen_args = ModelArgs.from_dict(config)
     layer = DecoderLayer(qwen_args.text, layer_idx=args.layer)
+    if args.quantized_ple:
+        nn.quantize(
+            layer,
+            group_size=group,
+            bits=bits,
+            class_predicate=lambda path, module: "ple_embedding.ngram_embedding." in path
+            and hasattr(module, "to_quantized"),
+        )
+    elif not args.dequantize:
+        nn.quantize(
+            layer,
+            group_size=group,
+            bits=bits,
+            class_predicate=lambda path, module: hasattr(module, "to_quantized")
+            and not path.endswith("mlp.gate"),
+        )
     layer.load_weights(list(layer_weights.items()))
     layer.eval()
 
@@ -92,7 +118,7 @@ def main() -> None:
     if qwen_args.text.layer_types[args.layer] == "full_attention":
         caches = CacheList(KVCache(), KVCache())
     else:
-        caches = ArraysCache(2)
+        caches = ArraysCache(4 if getattr(layer, "ple", None) is not None else 2)
     prefilled = layer(hidden, mask=mask, conv_mask=None, cache=caches, ids=ids, positions=None)
     mx.eval(prefilled)
     decode_hidden = mx.random.normal(

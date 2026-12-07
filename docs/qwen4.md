@@ -78,13 +78,19 @@ full-attention layers (11/15/.../39).
 - The GDN path is BF16; decode recurrent state is float32 and accumulates
   slightly more error than the full-attention KV path. Test: `make qwen4-gdn`.
 
-### Stage 4: PLE + n-gram table
+### Stage 4: PLE + n-gram table (layer 2 validated)
 
 - 16 prime-sized embedding tables, 128-dim per head
 - hash multipliers from vocab/ngram/seed; n-gram token shifting with EOS
 - key/value projections, gated mixing, short conv, cache
-- Verification: table gather indices and layer-2 output; then decide resident
-  table vs row-cache/SSD streaming.
+- Verification against Python layer 1 prefill/decode (4-bit tables, row
+  dequantize):
+  - prefill: max 0.0379 / mean 0.00213
+  - decode: max 0.0226 / mean 0.00208
+- Test: `make qwen4-gdn` with `tests/qwen4/layer1_seq8`.
+
+Remaining: QSA selection for long context, quantized linear path for the whole
+checkpoint, and assembly of all 40 layers.
 
 ### Stage 5: assemble and verify
 

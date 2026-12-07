@@ -117,6 +117,7 @@ Qwen4 端口计划见 [docs/qwen4.md](docs/qwen4.md)。
 - Qwen4 审计：2,604 tensors / 40 layers / 30 linear + 10 full / MoE 256×top8 / PLE 20.48B
 - Qwen4 layer 3/7：C++ full-attention + hyper-connection + MoE + KV decode 已与 Python 参考对齐（max 0.015–0.05）
 - Qwen4 layer 0/4：C++ GDN 线性注意力 prefill/KV state 已对齐（max 0.019–0.061）
+- Qwen4 layer 1：C++ PLE n-gram 表 prefill/decode 已对齐（max 0.023–0.038）
 - `basalt` CLI：可编译
 - Basalt Native：0.5B dense 4-bit decode / prefill 可运行
 - Studio：可运行（模型后端适配器：MLX / llama.cpp）

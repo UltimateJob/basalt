@@ -2,6 +2,7 @@
 // Supports a short prefill sequence (causal mask + partial RoPE).
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -33,6 +34,13 @@ constexpr int kKeyDim = 16 * 128;
 constexpr int kValueDim = 32 * 128;
 constexpr int kConvDim = 2 * kKeyDim + kValueDim;
 constexpr int kConvKernel = 4;
+constexpr int kPleDim = 2048;
+constexpr int kPleHeads = 16;
+constexpr int kPleHeadDim = 128;
+constexpr int kPleConv = 9;
+constexpr int kEos = 248044;
+const int64_t kPleSizes[16] = {10000019,10000079,10000103,10000121,10000139,10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,10000339};
+const int64_t kPleMults[3] = {23703573157769LL, 20109073645365LL, 8052911324071LL};
 
 struct Weights {
   std::unordered_map<std::string, mx::array> map;
@@ -66,6 +74,9 @@ struct Hyper { mx::array mixed; mx::array inject; };
 struct GDNState {
   mx::array conv = mx::zeros({1, kConvKernel - 1, kConvDim}, mx::bfloat16);
   std::optional<mx::array> recurrent;
+  mx::array ple_conv = mx::zeros({1, kPleConv, kHC * kHidden}, mx::bfloat16);
+  std::vector<int> history{eos_placeholder(), eos_placeholder()};
+  static int eos_placeholder() { return 248044; }
 };
 
 Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string& prefix) {
@@ -101,6 +112,69 @@ std::vector<int> top_k(const mx::array& logits, int k) {
                     [&](int a, int b) { return data[a] > data[b]; });
   idx.resize(k);
   return idx;
+}
+
+mx::array ple_layer(
+    const mx::array& hidden, const std::vector<int>& ids,
+    const Weights& w, GDNState& state) {
+  const int seq = hidden.shape()[1];
+  std::vector<int> hist;
+  hist.reserve(seq + 2);
+  hist.push_back(state.history[0]);
+  hist.push_back(state.history[1]);
+  hist.insert(hist.end(), ids.begin(), ids.end());
+
+  std::vector<std::vector<int>> rows(kPleHeads, std::vector<int>(seq));
+  for (int i = 0; i < seq; ++i) {
+    int64_t t0 = hist[i + 2];
+    int64_t t1 = hist[i + 1];
+    int64_t t2 = (t1 == kEos) ? kEos : hist[i];
+    int64_t mixed = t0 * kPleMults[0];
+    mixed ^= t1 * kPleMults[1];
+    for (int h = 0; h < 8; ++h) rows[h][i] = static_cast<int>(mixed % kPleSizes[h]);
+    mixed ^= t2 * kPleMults[2];
+    for (int h = 0; h < 8; ++h) rows[8 + h][i] = static_cast<int>(mixed % kPleSizes[8 + h]);
+  }
+  state.history[0] = hist[hist.size() - 2];
+  state.history[1] = hist.back();
+
+  std::vector<mx::array> parts;
+  parts.reserve(kPleHeads);
+  for (int h = 0; h < kPleHeads; ++h) {
+    auto index = mx::array(rows[h].begin(), mx::Shape{seq}, mx::int32);
+    const std::string base = "ple.ple_embedding.ngram_embedding." + std::to_string(h);
+    auto qw = mx::take(w[base + ".weight"], index, 0);
+    auto qs = mx::take(w[base + ".scales"], index, 0);
+    auto qb = mx::take(w[base + ".biases"], index, 0);
+    auto emb = mx::dequantize(
+        qw, qs, qb, 64, 4, "affine", std::nullopt, mx::bfloat16);
+    parts.push_back(mx::reshape(emb, {1, seq, kPleHeadDim}));
+  }
+  auto emb = mx::concatenate(parts, 2);
+
+  auto key = group_rms_norm(
+      linear(emb, w["ple.key_proj.weight"]), w["ple.norm_key.weight"], kPleDim, kEps);
+  auto value = linear(emb, w["ple.value_proj.weight"]);
+  auto query = group_rms_norm(hidden, w["ple.norm_query.weight"], kPleDim, kEps);
+
+  auto key4 = mx::reshape(key, {1, seq, kHC, kPleDim});
+  auto query4 = mx::reshape(query, {1, seq, kHC, kPleDim});
+  auto gate = mx::sum(mx::multiply(key4, query4), 3, true);
+  gate = mx::multiply(gate, mx::array(1.0f / std::sqrt(static_cast<float>(kPleDim))));
+  gate = mx::multiply(
+      mx::sqrt(mx::maximum(mx::abs(gate), mx::array(1e-6f))), mx::sign(gate));
+  auto gated = mx::multiply(mx::sigmoid(gate), mx::reshape(value, {1, seq, 1, kPleDim}));
+  gated = mx::reshape(gated, {1, seq, kHC * kHidden});
+
+  auto conv_in = mx::concatenate({state.ple_conv, gated}, 1);
+  auto normed = group_rms_norm(conv_in, w["ple.norm_conv.weight"], kPleDim, kEps);
+  auto conv = mx::conv1d(
+      normed, w["ple.conv1d.weight"], 1, 0, 3, kHC * kHidden);
+  conv = silu(conv);
+  const int total = conv_in.shape()[1];
+  state.ple_conv = mx::slice(
+      conv_in, {0, total - kPleConv, 0}, {1, total, kHC * kHidden});
+  return mx::add(gated, conv);
 }
 
 mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
@@ -216,6 +290,13 @@ int main(int argc, char** argv) {
     mx::eval(h, expected);
 
     GDNState cache;
+    auto ids_tensor = input_pair.first.at("ids");
+    mx::eval(ids_tensor);
+    std::vector<int> ids(ids_tensor.size());
+    std::memcpy(ids.data(), ids_tensor.data<int>(), ids.size() * sizeof(int));
+    if (w.map.contains("ple.key_proj.weight")) {
+      h = mx::add(h, ple_layer(h, ids, w, cache));
+    }
     auto ah = gated_residual(h, w, "attn_hyper_connection");
     h = inject_streams(h, gdn(ah.mixed, w, cache), ah.inject);
     auto mh = gated_residual(h, w, "mlp_hyper_connection");
@@ -236,7 +317,13 @@ int main(int argc, char** argv) {
     auto decode_expected = mx::load_safetensors(dir + "/decode_expected.safetensors");
     auto dh = decode_input.first.at("hidden");
     auto de = decode_expected.first.at("hidden");
-    mx::eval(dh, de);
+    auto decode_ids_tensor = decode_input.first.at("ids");
+    mx::eval(dh, de, decode_ids_tensor);
+    std::vector<int> decode_ids(decode_ids_tensor.size());
+    std::memcpy(decode_ids.data(), decode_ids_tensor.data<int>(), decode_ids.size() * sizeof(int));
+    if (w.map.contains("ple.key_proj.weight")) {
+      dh = mx::add(dh, ple_layer(dh, decode_ids, w, cache));
+    }
     auto dah = gated_residual(dh, w, "attn_hyper_connection");
     dh = inject_streams(dh, gdn(dah.mixed, w, cache), dah.inject);
     auto dmh = gated_residual(dh, w, "mlp_hyper_connection");
