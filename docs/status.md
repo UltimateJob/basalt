@@ -118,7 +118,7 @@ contexts runnable:
 | context | prefill | decode |
 |---|---:|---:|
 | 4 | ~1.0 s | 42 tok/s |
-| 8K | ~20 s | 22 tok/s |
+| 8K | 11.1 s | 21 tok/s |
 | 16K | 34.6 s | 25.8 tok/s |
 | 30K | 88.8 s | 23.0 tok/s |
 
