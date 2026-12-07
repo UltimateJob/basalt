@@ -15,6 +15,7 @@
 #include <mlx/fast.h>
 #include <mlx/io.h>
 #include <mlx/mlx.h>
+#include <mlx/memory.h>
 
 namespace mx = mlx::core;
 namespace {
@@ -279,6 +280,13 @@ int main(int argc, char** argv) {
       std::cerr << "loaded shard " << i << "\n";
     }
     {
+      auto info = mx::device_info();
+      auto it = info.find("max_recommended_working_set_size");
+      if (it != info.end()) {
+        size_t limit = std::get<size_t>(it->second);
+        mx::set_wired_limit(limit);
+        std::cerr << "wired_limit " << limit << "\n";
+      }
       std::vector<mx::array> all_arrays;
       all_arrays.reserve(all.size());
       for (auto& [k, v] : all) all_arrays.push_back(v);

@@ -123,7 +123,8 @@ checkpoint, and assembly of all 40 layers.
   default vs 4.87s debug.
 - Device/materialization: evaluating all 30GB of weights after load moved decode
   from 3.8 to 12.7 tok/s; removing compiled activations moved it back to 10.8.
-  Python mlx-lm on the same 4-token prompt/8 tokens: **56.8 tok/s**.
+  Setting the Metal wired limit to the recommended 55.66GB moved decode to
+  **21.0 tok/s**. Python mlx-lm on the same 4-token prompt/8 tokens: **56.8 tok/s**.
 - Numerics are still not aligned; these timings are runtime data points, not a
   valid model-quality claim. The next performance work is pipeline/async decode,
   fused hyper/GDN/MoE, and expert/PLE residency.
