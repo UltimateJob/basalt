@@ -39,8 +39,11 @@ All measurements on the same Mac, same MLX 4-bit checkpoint unless noted.
    needle output aligned with Python.
 3. QSA indexer selection is not implemented; `--window N` is a local-attention
    approximation, not a content-selected sparse path.
-4. DFlash2 draft loading is unsupported by the available Python runtime
-   (81 parameters mismatch), so speculative decoding needs a native port.
+4. DFlash2 draft loading is unsupported by the available runtimes. dflash-mlx
+   0.1.8 implements DFlash v1 and rejects the 23 DFlash2-only tensors
+   (candidate selector and per-layer convolution kernels); mlx-lm rejects the
+   whole custom draft. Speculative decoding therefore needs a native DFlash2
+   port.
 
 ## Reproduce
 
