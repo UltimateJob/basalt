@@ -128,7 +128,9 @@ checkpoint, and assembly of all 40 layers.
 - Reference engine, same Qwen4 4-bit weights, short prompt (35 prompt tokens):
   **TTFT 55 ms, decode 140.5 tok/s** (warm, int8 KV, DFlash2). This is the
   current target: our C++ is ~30x slower at prefill and ~6.7x slower at decode.
-  The 4-token prefill is 1.63s; per-token decode is ~47ms.
+  The 4-token prefill is 1.63s cold; adding a warmup prefill before timing
+  reduces the measured 40-layer prefill to **0.97s**, still ~18x the reference
+  55ms. Per-token decode is ~47ms.
 - Decode profiling: graph construction 8.2ms total for 7 tokens (~1.2ms/token);
   GPU eval 329ms (~47ms/token). The bottleneck is GPU kernels/ops, not Python
   or graph construction.

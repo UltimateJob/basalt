@@ -336,6 +336,29 @@ int main(int argc, char** argv) {
       return mx::concatenate({e, e, e, e}, 2);
     };
 
+    // Warm the layer kernels and then reset caches before timing.
+    {
+      auto wh = embed_ids(ids);
+      for (int layer = 0; layer < kLayers; ++layer) {
+        auto& w = layer_ws[layer];
+        if ((layer + 1) % 4 == 0) {
+          auto& cache = kv[layer];
+          auto ah = gated_residual(wh, w, "attn_hyper_connection");
+          wh = inject_streams(wh, full_attention(ah.mixed, w, cache), ah.inject);
+        } else {
+          auto& state = gd[layer];
+          if (layer == 1) wh = mx::add(wh, ple(wh, ids, w, state));
+          auto ah = gated_residual(wh, w, "attn_hyper_connection");
+          wh = inject_streams(wh, gdn(ah.mixed, w, state), ah.inject);
+        }
+        auto mh = gated_residual(wh, w, "mlp_hyper_connection");
+        wh = inject_streams(wh, moe(mh.mixed, w), mh.inject);
+      }
+      mx::eval(wh);
+      kv.assign(kLayers, KVCache{});
+      gd.assign(kLayers, GDNState{});
+    }
+
     const auto t_start = std::chrono::steady_clock::now();
     for (int layer = 0; layer < kLayers; ++layer) {
       auto& w = layer_ws[layer];
