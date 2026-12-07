@@ -10,7 +10,7 @@ NATIVE := build/basalt-native
 SRC := src/main.cpp
 NATIVE_SRC := native/main.cpp
 
-.PHONY: all native qwen4-bundle qwen4-layer qwen4-gdn bench-native bench-native-1.5b bench-context audit-qwen4 run studio clean
+.PHONY: all native qwen4-bundle qwen4-layer qwen4-gdn qwen4-model bench-native bench-native-1.5b bench-context audit-qwen4 run studio clean
 
 all: $(BIN)
 
@@ -69,6 +69,12 @@ qwen4-gdn:
 	./build/qwen4-gdn tests/qwen4/layer0_seq8
 	./build/qwen4-gdn tests/qwen4/layer4_seq8
 	./build/qwen4-gdn tests/qwen4/layer1_seq8
+
+qwen4-model:
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
+		native/qwen4_model.cpp -L$(MLX_DIR)/lib -lmlx \
+		-Wl,-rpath,$(MLX_DIR)/lib -o build/qwen4-model
+	./build/qwen4-model tests/qwen4/model_seq4
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app

@@ -92,11 +92,23 @@ full-attention layers (11/15/.../39).
 Remaining: QSA selection for long context, quantized linear path for the whole
 checkpoint, and assembly of all 40 layers.
 
-### Stage 5: assemble and verify
+### Stage 5: assemble and verify (40 layers execute; not aligned yet)
 
-- one full model forward on a fixed token sequence
-- compare logits/tokens against the Python reference at every layer boundary
-- only then measure TTFT/TPS and compare with the reference runtime
+- loader: 7 shards, 30GB, per-layer quantized weights; 4-token prefill
+- all 40 layers + final hyper mixer + lm_head execute
+- layer-boundary states vs Python:
+  - h0 exact
+  - h1 max 0.0238 / mean 0.00042
+  - h10 max 0.0634 / mean 0.00473
+  - h20 max 0.234 / mean 0.0120
+  - h30 max 0.688 / mean 0.0356
+  - h40 max 2.24 / mean 0.113
+  - last-token logits top5 differ; top1 C++ 23352 vs Python 227213
+- This is **not** an accepted model forward yet. The per-layer BF16/MoE
+  numerical path accumulates until expert routing flips. Next: align the
+  quantized op order (argpartition/gather_qmm/float32 accumulation) and
+  compare router indices per layer before claiming Qwen4 runs.
+- Runner: `make qwen4-model` (prints per-layer error and exit status).
 
 ### Stage 6: performance
 
