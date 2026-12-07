@@ -147,6 +147,18 @@ attention 25.4, no PLE 21.3. Native `gather_qmm` was ~8x slower than the
 Python path; batching avoids that dispatch path entirely. Remaining gap to the
 reference engine is still open.
 
+A real prompt check on the batched path:
+
+```
+prompt: The capital of France is
+output: Paris, and the capital of England is London. The capital of Spain is
+        Madrid. The capital of Italy is Rome.
+```
+
+`--window N` switches long-context attention to a local window for a faster
+decode path (30K: ~35 tok/s with a 4K window) at the cost of dropping
+content-selected long-range keys; it is off by default.
+
 ## Goal audit
 
 | requirement | state |
