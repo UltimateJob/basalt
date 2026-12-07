@@ -50,6 +50,7 @@ audit-qwen4:
 qwen4-bundle:
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --out tests/qwen4/layer3
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --length 8 --out tests/qwen4/layer3_seq8
+	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 7 --length 8 --out tests/qwen4/layer7_seq8
 
 qwen4-layer:
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \

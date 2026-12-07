@@ -57,11 +57,15 @@ streams.
   - 1 token: **max_abs_diff 0.0163, mean_abs_diff 0.00189**
   - 8 tokens + causal mask + partial RoPE: **max_abs_diff 0.0507,
     mean_abs_diff 0.00302**
-  - BF16 output absmax 4.34; the 8-token error is accumulated BF16 noise,
+  - KV-cache decode (8 prefill + 1 decode): **max_abs_diff 0.0154,
+    mean_abs_diff 0.00176**
+  - BF16 output absmax 4.34; the prefill error is accumulated BF16 noise,
     not a shape/mask/RoPE failure. Test: `make qwen4-layer`.
+- Layer 7 (same architecture, different weights) also passes:
+  prefill max 0.0255, decode max 0.0148.
 
-Remaining in Stage 2: KV cache decode, QSA/long context, quantized-weight path,
-and layer 7/11/... generalization.
+Remaining in Stage 2: QSA/long context, quantized-weight path, and the remaining
+full-attention layers (11/15/.../39).
 
 ### Stage 3: GDN linear attention
 

@@ -59,6 +59,12 @@ mx::array rms_norm(const mx::array& x, const mx::array& weight) {
 
 struct Hyper { mx::array mixed; mx::array inject; };
 
+struct KVCache {
+  mx::array keys = mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16);
+  mx::array values = mx::zeros({1, kKVHeads, 0, kHeadDim}, mx::bfloat16);
+  int offset = 0;
+};
+
 Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string& prefix) {
   const int seq = hyper.shape()[1];
   auto normed = group_rms_norm(hyper, w[prefix + ".hc_norm.weight"], kHidden, kEps);
@@ -94,7 +100,7 @@ std::vector<int> top_k(const mx::array& logits, int k) {
   return idx;
 }
 
-mx::array attention(const mx::array& x, const Weights& w) {
+mx::array attention(const mx::array& x, const Weights& w, KVCache& cache) {
   const int seq = x.shape()[1];
   auto qg = mx::reshape(linear(x, w["self_attn.q_proj.weight"]),
                         {1, seq, kHeads, 2 * kHeadDim});
@@ -109,10 +115,20 @@ mx::array attention(const mx::array& x, const Weights& w) {
                        {1, seq, kKVHeads, kHeadDim});
   v = mx::transpose(v, {0, 2, 1, 3});
 
-  q = mx::fast::rope(q, kRotaryDim, false, kRopeTheta, 1.0f, 0);
-  k = mx::fast::rope(k, kRotaryDim, false, kRopeTheta, 1.0f, 0);
+  q = mx::fast::rope(q, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
+  k = mx::fast::rope(k, kRotaryDim, false, kRopeTheta, 1.0f, cache.offset);
 
-  auto out = mx::fast::scaled_dot_product_attention(q, k, v, kScale, -1, "causal");
+  if (cache.offset == 0) {
+    cache.keys = k;
+    cache.values = v;
+  } else {
+    cache.keys = mx::concatenate({cache.keys, k}, 2);
+    cache.values = mx::concatenate({cache.values, v}, 2);
+  }
+  cache.offset += seq;
+  const char* mask = seq > 1 ? "causal" : "";
+  auto out = mx::fast::scaled_dot_product_attention(
+      q, cache.keys, cache.values, kScale, -1, mask);
   out = mx::reshape(mx::transpose(out, {0, 2, 1, 3}), {1, seq, kHeads * kHeadDim});
   gate = mx::reshape(gate, {1, seq, kHeads * kHeadDim});
   return linear(mx::multiply(out, mx::sigmoid(gate)), w["self_attn.o_proj.weight"]);
@@ -184,8 +200,9 @@ int main(int argc, char** argv) {
     auto expected = expected_pair.first.at("hidden");
     mx::eval(h, expected);
 
+    KVCache cache;
     auto ah = gated_residual(h, w, "attn_hyper_connection");
-    h = inject_streams(h, attention(ah.mixed, w), ah.inject);
+    h = inject_streams(h, attention(ah.mixed, w, cache), ah.inject);
     auto mh = gated_residual(h, w, "mlp_hyper_connection");
     h = inject_streams(h, moe(mh.mixed, w), mh.inject);
     mx::eval(h);
@@ -194,10 +211,31 @@ int main(int argc, char** argv) {
     auto max_diff = mx::max(diff, false);
     auto mean_diff = mx::mean(diff, false);
     mx::eval(max_diff, mean_diff);
+    const float prefill_max = max_diff.item<float>();
+    const float prefill_mean = mean_diff.item<float>();
     std::cout << "seq " << h.shape()[1]
-              << " max_abs_diff " << max_diff.item<float>()
-              << " mean_abs_diff " << mean_diff.item<float>() << "\n";
-    return max_diff.item<float>() < (h.shape()[1] == 1 ? 0.05f : 0.08f) ? 0 : 1;
+              << " prefill_max " << prefill_max
+              << " prefill_mean " << prefill_mean << "\n";
+
+    auto decode_input = mx::load_safetensors(dir + "/decode_input.safetensors");
+    auto decode_expected = mx::load_safetensors(dir + "/decode_expected.safetensors");
+    auto dh = decode_input.first.at("hidden");
+    auto de = decode_expected.first.at("hidden");
+    mx::eval(dh, de);
+    auto dah = gated_residual(dh, w, "attn_hyper_connection");
+    dh = inject_streams(dh, attention(dah.mixed, w, cache), dah.inject);
+    auto dmh = gated_residual(dh, w, "mlp_hyper_connection");
+    dh = inject_streams(dh, moe(dmh.mixed, w), dmh.inject);
+    mx::eval(dh);
+    auto ddiff = mx::astype(mx::abs(mx::subtract(dh, de)), mx::float32);
+    auto dmax = mx::max(ddiff, false);
+    auto dmean = mx::mean(ddiff, false);
+    mx::eval(dmax, dmean);
+    std::cout << "decode max_abs_diff " << dmax.item<float>()
+              << " mean_abs_diff " << dmean.item<float>() << "\n";
+    const bool ok = prefill_max < (h.shape()[1] == 1 ? 0.05f : 0.08f)
+        && dmax.item<float>() < 0.08f;
+    return ok ? 0 : 1;
   } catch (const std::exception& exc) {
     std::cerr << "qwen4-layer: " << exc.what() << "\n";
     return 1;

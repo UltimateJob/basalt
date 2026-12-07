@@ -21,6 +21,7 @@ sys.path.insert(0, str(MLX_LM))
 from mlx_lm.models.qwen4_exp.config import ModelArgs  # noqa: E402
 from mlx_lm.models.qwen4_exp.layers import DecoderLayer  # noqa: E402
 from mlx_lm.layers.attention import create_attention_mask  # noqa: E402
+from mlx_lm.models.cache import CacheList, KVCache  # noqa: E402
 
 
 def main() -> None:
@@ -87,6 +88,24 @@ def main() -> None:
         {"hidden": hidden, "ids": ids},
     )
     mx.save_safetensors(str(out / "expected.safetensors"), {"hidden": result})
+
+    caches = CacheList(KVCache(), KVCache())
+    prefilled = layer(hidden, mask=mask, conv_mask=None, cache=caches, ids=ids, positions=None)
+    mx.eval(prefilled)
+    decode_hidden = mx.random.normal(
+        (1, 1, qwen_args.text.hidden_size * qwen_args.text.hc_count)
+    ).astype(mx.bfloat16)
+    decode_ids = mx.array([[1000 + args.length]], dtype=mx.int32)
+    decoded = layer(
+        decode_hidden, mask=None, conv_mask=None, cache=caches,
+        ids=decode_ids, positions=None,
+    )
+    mx.eval(decoded)
+    mx.save_safetensors(
+        str(out / "decode_input.safetensors"),
+        {"hidden": decode_hidden, "ids": decode_ids},
+    )
+    mx.save_safetensors(str(out / "decode_expected.safetensors"), {"hidden": decoded})
     (out / "meta.json").write_text(json.dumps({
         "layer": args.layer,
         "layer_type": qwen_args.text.layer_types[args.layer],
@@ -99,6 +118,7 @@ def main() -> None:
         "expected_shape": list(result.shape),
         "expected_mean": float(result.astype(mx.float32).mean()),
         "expected_absmax": float(mx.abs(result.astype(mx.float32)).max()),
+        "decode_absmax": float(mx.abs(decoded.astype(mx.float32)).max()),
     }, indent=2))
     print((out / "meta.json").read_text())
 
