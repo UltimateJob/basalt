@@ -37,22 +37,27 @@ streams.
 
 ## Port stages
 
-### Stage 1: spec + loader (in progress)
+### Stage 1: spec + loader (audit + layer bundle done)
 
 - Audit tool: done (`tools/qwen4_audit.py`)
+- Layer bundle extractor/reference: `tools/qwen4_layer_bundle.py`
 - Next: C++ sharded safetensors loader with lazy per-shard `mx::load_safetensors`
 - Manifest: layer type, tensor name, shard, dtype, shape; no 32 GiB preload
 
-### Stage 2: full-attention layer + MoE + hyper-connection
+### Stage 2: full-attention layer + MoE + hyper-connection (single-token pass done)
 
 - `q_proj` outputs query and gate (2 x 16 x 256)
 - q/k RMSNorm; partial RoPE; KV cache (2 heads, 256 dim)
 - output gate = sigmoid(gate)
-- MoE: router logits -> top-8 -> softmax -> `gather_qmm` for switch experts;
+- MoE: router logits -> top-8 -> softmax -> per-expert matmul (gather_qmm later);
   shared expert + sigmoid gate
 - hyper-connection low-rank mix and inject
-- Verification: fixed random weights/inputs, compare against the Python
-  layer output with max absolute error, then real checkpoint one layer.
+- Verification: Python layer 3 reference (dequantized weights, fixed input) vs
+  C++ layer: **max_abs_diff 0.0163, mean_abs_diff 0.00189** on a BF16 output
+  with absmax 4.4. Test: `make qwen4-layer`.
+
+Remaining in Stage 2: multi-token prefill, partial RoPE positions, KV cache,
+QSA/long context, quantized-weight path, and layer 7/11/... generalization.
 
 ### Stage 3: GDN linear attention
 

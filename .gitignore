@@ -17,3 +17,7 @@ __pycache__/
 
 # model weights
 models/
+
+# generated Qwen4 layer test bundles
+tests/qwen4/*.safetensors
+tests/qwen4/*.json

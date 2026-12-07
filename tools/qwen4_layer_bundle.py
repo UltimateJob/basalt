@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Extract one Qwen4 decoder layer and a reference forward for native tests.
+
+Usage:
+  python tools/qwen4_layer_bundle.py --layer 3 --out tests/qwen4/layer3
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.nn as nn
+
+ROOT = Path("/Users/insightos/workspace/qwen4-local")
+MLX_LM = ROOT / "engines/mlx-lm-pr/mlx-lm-refs-pull-2141-head"
+sys.path.insert(0, str(MLX_LM))
+
+from mlx_lm.models.qwen4_exp.config import ModelArgs  # noqa: E402
+from mlx_lm.models.qwen4_exp.layers import DecoderLayer  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=str(ROOT / "models/mlx-4bit"))
+    ap.add_argument("--layer", type=int, default=3)
+    ap.add_argument("--out", default="tests/qwen4/layer3")
+    args = ap.parse_args()
+    model_dir = Path(args.model)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    config = json.loads((model_dir / "config.json").read_text())
+    index = json.loads((model_dir / "model.safetensors.index.json").read_text())
+    weight_map = index["weight_map"]
+    prefix = f"model.layers.{args.layer}."
+    wanted = {k: v for k, v in weight_map.items() if k.startswith(prefix)}
+    shards = sorted(set(wanted.values()))
+
+    raw = {}
+    for shard in shards:
+        shard_weights = mx.load(str(model_dir / shard))
+        for key, value in shard_weights.items():
+            if key.startswith(prefix):
+                raw[key[len(prefix):]] = value
+        del shard_weights
+        mx.clear_cache()
+
+    group = config.get("quantization", {}).get("group_size", 64)
+    bits = config.get("quantization", {}).get("bits", 4)
+    layer_weights = {}
+    for key, value in raw.items():
+        if key.endswith(".scales") or key.endswith(".biases"):
+            continue
+        scales = raw.get(key[:-7] + ".scales")
+        biases = raw.get(key[:-7] + ".biases")
+        if scales is not None and biases is not None:
+            value = mx.dequantize(
+                value, scales, biases,
+                group_size=group, bits=bits, mode="affine", dtype=mx.bfloat16,
+            )
+        layer_weights[key] = value
+    del raw
+    mx.clear_cache()
+
+    mx.save_safetensors(str(out / "weights.safetensors"), layer_weights)
+
+    qwen_args = ModelArgs.from_dict(config)
+    layer = DecoderLayer(qwen_args.text, layer_idx=args.layer)
+    layer.load_weights(list(layer_weights.items()))
+    layer.eval()
+
+    mx.random.seed(1234)
+    hidden = mx.random.normal((1, 1, qwen_args.text.hidden_size * qwen_args.text.hc_count)).astype(mx.bfloat16)
+    ids = mx.array([[9707]], dtype=mx.int32)
+    result = layer(hidden, mask=None, conv_mask=None, cache=None, ids=ids, positions=None)
+    mx.eval(result)
+    mx.save_safetensors(str(out / "input.safetensors"), {"hidden": hidden, "ids": ids})
+    mx.save_safetensors(str(out / "expected.safetensors"), {"hidden": result})
+    (out / "meta.json").write_text(json.dumps({
+        "layer": args.layer,
+        "layer_type": qwen_args.text.layer_types[args.layer],
+        "hidden": qwen_args.text.hidden_size,
+        "hc": qwen_args.text.hc_count,
+        "weights": len(layer_weights),
+        "shards": shards,
+        "expected_shape": list(result.shape),
+        "expected_mean": float(result.astype(mx.float32).mean()),
+        "expected_absmax": float(mx.abs(result.astype(mx.float32)).max()),
+    }, indent=2))
+    print((out / "meta.json").read_text())
+
+
+if __name__ == "__main__":
+    main()

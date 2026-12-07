@@ -115,6 +115,7 @@ Qwen4 端口计划见 [docs/qwen4.md](docs/qwen4.md)。
 
 - Baseline tag：`v0.1.0-baseline`（dense 0.5B/1.5B 4-bit）
 - Qwen4 审计：2,604 tensors / 40 layers / 30 linear + 10 full / MoE 256×top8 / PLE 20.48B
+- Qwen4 layer 3：C++ full-attention + hyper-connection + MoE 已与 Python 参考对齐（max 0.0163）
 - `basalt` CLI：可编译
 - Basalt Native：0.5B dense 4-bit decode / prefill 可运行
 - Studio：可运行（模型后端适配器：MLX / llama.cpp）
