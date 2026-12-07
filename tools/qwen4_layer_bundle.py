@@ -30,6 +30,7 @@ def main() -> None:
     ap.add_argument("--layer", type=int, default=3)
     ap.add_argument("--length", type=int, default=1)
     ap.add_argument("--dequantize", action="store_true")
+    ap.add_argument("--decode-steps", type=int, default=1)
     ap.add_argument("--quantized-ple", action="store_true")
     ap.add_argument("--out", default="tests/qwen4/layer3")
     args = ap.parse_args()
@@ -121,20 +122,26 @@ def main() -> None:
         caches = ArraysCache(4 if getattr(layer, "ple", None) is not None else 2)
     prefilled = layer(hidden, mask=mask, conv_mask=None, cache=caches, ids=ids, positions=None)
     mx.eval(prefilled)
-    decode_hidden = mx.random.normal(
-        (1, 1, qwen_args.text.hidden_size * qwen_args.text.hc_count)
-    ).astype(mx.bfloat16)
-    decode_ids = mx.array([[1000 + args.length]], dtype=mx.int32)
-    decoded = layer(
-        decode_hidden, mask=None, conv_mask=None, cache=caches,
-        ids=decode_ids, positions=None,
-    )
-    mx.eval(decoded)
-    mx.save_safetensors(
-        str(out / "decode_input.safetensors"),
-        {"hidden": decode_hidden, "ids": decode_ids},
-    )
-    mx.save_safetensors(str(out / "decode_expected.safetensors"), {"hidden": decoded})
+    decoded = None
+    decode_absmax = []
+    for step in range(args.decode_steps):
+        decode_hidden = mx.random.normal(
+            (1, 1, qwen_args.text.hidden_size * qwen_args.text.hc_count)
+        ).astype(mx.bfloat16)
+        decode_ids = mx.array([[1000 + args.length + step]], dtype=mx.int32)
+        decoded = layer(
+            decode_hidden, mask=None, conv_mask=None, cache=caches,
+            ids=decode_ids, positions=None,
+        )
+        mx.eval(decoded)
+        decode_absmax.append(float(mx.abs(decoded.astype(mx.float32)).max()))
+        suffix = "" if args.decode_steps == 1 else f"_{step}"
+        mx.save_safetensors(
+            str(out / f"decode_input{suffix}.safetensors"),
+            {"hidden": decode_hidden, "ids": decode_ids},
+        )
+        mx.save_safetensors(
+            str(out / f"decode_expected{suffix}.safetensors"), {"hidden": decoded})
     (out / "meta.json").write_text(json.dumps({
         "layer": args.layer,
         "layer_type": qwen_args.text.layer_types[args.layer],
@@ -143,11 +150,12 @@ def main() -> None:
         "weights": len(layer_weights),
         "length": args.length,
         "mask": str(mask),
+        "decode_steps": args.decode_steps,
         "shards": shards,
         "expected_shape": list(result.shape),
         "expected_mean": float(result.astype(mx.float32).mean()),
         "expected_absmax": float(mx.abs(result.astype(mx.float32)).max()),
-        "decode_absmax": float(mx.abs(decoded.astype(mx.float32)).max()),
+        "decode_absmax": decode_absmax,
     }, indent=2))
     print((out / "meta.json").read_text())
 

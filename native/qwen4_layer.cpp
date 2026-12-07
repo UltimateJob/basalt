@@ -2,6 +2,7 @@
 // Supports a short prefill sequence (causal mask + partial RoPE).
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -225,24 +226,32 @@ int main(int argc, char** argv) {
               << " prefill_max " << prefill_max
               << " prefill_mean " << prefill_mean << "\n";
 
-    auto decode_input = mx::load_safetensors(dir + "/decode_input.safetensors");
-    auto decode_expected = mx::load_safetensors(dir + "/decode_expected.safetensors");
-    auto dh = decode_input.first.at("hidden");
-    auto de = decode_expected.first.at("hidden");
-    mx::eval(dh, de);
-    auto dah = gated_residual(dh, w, "attn_hyper_connection");
-    dh = inject_streams(dh, attention(dah.mixed, w, cache), dah.inject);
-    auto dmh = gated_residual(dh, w, "mlp_hyper_connection");
-    dh = inject_streams(dh, moe(dmh.mixed, w), dmh.inject);
-    mx::eval(dh);
-    auto ddiff = mx::astype(mx::abs(mx::subtract(dh, de)), mx::float32);
-    auto dmax = mx::max(ddiff, false);
-    auto dmean = mx::mean(ddiff, false);
-    mx::eval(dmax, dmean);
-    std::cout << "decode max_abs_diff " << dmax.item<float>()
-              << " mean_abs_diff " << dmean.item<float>() << "\n";
+    bool numbered = std::ifstream(dir + "/decode_input_0.safetensors").good();
+    bool single = std::ifstream(dir + "/decode_input.safetensors").good();
+    int steps = numbered ? 4 : (single ? 1 : 0);
+    float worst_decode = 0.0f;
+    for (int step = 0; step < steps; ++step) {
+      const std::string suffix = numbered ? "_" + std::to_string(step) : "";
+      auto decode_input = mx::load_safetensors(dir + "/decode_input" + suffix + ".safetensors");
+      auto decode_expected = mx::load_safetensors(dir + "/decode_expected" + suffix + ".safetensors");
+      auto dh = decode_input.first.at("hidden");
+      auto de = decode_expected.first.at("hidden");
+      mx::eval(dh, de);
+      auto dah = gated_residual(dh, w, "attn_hyper_connection");
+      dh = inject_streams(dh, attention(dah.mixed, w, cache), dah.inject);
+      auto dmh = gated_residual(dh, w, "mlp_hyper_connection");
+      dh = inject_streams(dh, moe(dmh.mixed, w), dmh.inject);
+      mx::eval(dh);
+      auto ddiff = mx::astype(mx::abs(mx::subtract(dh, de)), mx::float32);
+      auto dmax = mx::max(ddiff, false);
+      auto dmean = mx::mean(ddiff, false);
+      mx::eval(dmax, dmean);
+      worst_decode = std::max(worst_decode, dmax.item<float>());
+      std::cout << "decode " << step << " max_abs_diff " << dmax.item<float>()
+                << " mean_abs_diff " << dmean.item<float>() << "\n";
+    }
     const bool ok = prefill_max < (h.shape()[1] == 1 ? 0.05f : 0.08f)
-        && dmax.item<float>() < 0.08f;
+        && worst_decode < 0.08f;
     return ok ? 0 : 1;
   } catch (const std::exception& exc) {
     std::cerr << "qwen4-layer: " << exc.what() << "\n";

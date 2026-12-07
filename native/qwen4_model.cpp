@@ -267,9 +267,15 @@ int main(int argc, char** argv) {
   const bool debug = argc > 2 && std::string(argv[2]) == "--debug";
   int gen_tokens = 0;
   bool profile = false;
+  bool ablate_moe = false, ablate_attn = false, ablate_ple = false;
+  std::string dump_logits_path;
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--gen" && i + 1 < argc) gen_tokens = std::stoi(argv[i + 1]);
     if (std::string(argv[i]) == "--profile") profile = true;
+    if (std::string(argv[i]) == "--dump-logits" && i + 1 < argc) dump_logits_path = argv[i + 1];
+    if (std::string(argv[i]) == "--ablate-moe") ablate_moe = true;
+    if (std::string(argv[i]) == "--ablate-attn") ablate_attn = true;
+    if (std::string(argv[i]) == "--ablate-ple") ablate_ple = true;
   }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
@@ -441,6 +447,8 @@ int main(int argc, char** argv) {
         return a.item<int>();
       };
       generated.push_back(argmax_of(last));
+      std::vector<mx::array> step_logits;
+      if (!dump_logits_path.empty()) step_logits.push_back(mx::reshape(last, {kVocab}));
       const auto g0 = std::chrono::steady_clock::now();
       double build_ms = 0.0, eval_ms = 0.0;
       for (int t = 1; t < gen_tokens; ++t) {
@@ -451,18 +459,24 @@ int main(int argc, char** argv) {
           const auto p0 = std::chrono::steady_clock::now();
           if ((layer + 1) % 4 == 0) {
             auto& cache = kv[layer];
-            auto ah = gated_residual(x, w, "attn_hyper_connection");
-            x = inject_streams(x, full_attention(ah.mixed, w, cache), ah.inject);
+            if (!ablate_attn) {
+              auto ah = gated_residual(x, w, "attn_hyper_connection");
+              x = inject_streams(x, full_attention(ah.mixed, w, cache), ah.inject);
+            }
           } else {
             auto& state = gd[layer];
-            if (layer == 1) x = mx::add(x, ple(x, {generated.back()}, w, state));
-            auto ah = gated_residual(x, w, "attn_hyper_connection");
-            x = inject_streams(x, gdn(ah.mixed, w, state), ah.inject);
+            if (layer == 1 && !ablate_ple) x = mx::add(x, ple(x, {generated.back()}, w, state));
+            if (!ablate_attn) {
+              auto ah = gated_residual(x, w, "attn_hyper_connection");
+              x = inject_streams(x, gdn(ah.mixed, w, state), ah.inject);
+            }
           }
           if (profile) mx::eval(x);
           const auto p1 = std::chrono::steady_clock::now();
-          auto mh = gated_residual(x, w, "mlp_hyper_connection");
-          x = inject_streams(x, moe(mh.mixed, w), mh.inject);
+          if (!ablate_moe) {
+            auto mh = gated_residual(x, w, "mlp_hyper_connection");
+            x = inject_streams(x, moe(mh.mixed, w), mh.inject);
+          }
           if (profile) mx::eval(x);
           const auto p2 = std::chrono::steady_clock::now();
           if (profile && t == 1) {
@@ -475,6 +489,7 @@ int main(int argc, char** argv) {
         auto lg = make_logits(final_h(x));
         const auto b1 = std::chrono::steady_clock::now();
         mx::eval(lg);
+        if (!dump_logits_path.empty()) step_logits.push_back(mx::astype(mx::reshape(lg, {kVocab}), mx::float32));
         const auto b2 = std::chrono::steady_clock::now();
         build_ms += std::chrono::duration<double, std::milli>(b1 - b0).count();
         eval_ms += std::chrono::duration<double, std::milli>(b2 - b1).count();
@@ -488,6 +503,27 @@ int main(int argc, char** argv) {
       std::cout << "generated";
       for (int t : generated) std::cout << " " << t;
       std::cout << "\n";
+      {
+        auto ref_path = dir + "/decode_ref.safetensors";
+        if (std::ifstream(ref_path).good()) {
+          auto ref = mx::load_safetensors(ref_path).first.at("tokens");
+          mx::eval(ref);
+          int n = std::min<int>(8, std::min(ref.size(), generated.size()));
+          bool match = true;
+          const int* rt = ref.data<int>();
+          for (int i = 0; i < n; ++i) match = match && (rt[i] == generated[i]);
+          std::cout << "prefix_match " << match << " checked " << n << "\n";
+          if (!match) return 1;
+        }
+      }
+      if (!dump_logits_path.empty()) {
+        auto stacked = mx::stack(step_logits);
+        auto toks = mx::array(generated.begin(), mx::Shape{static_cast<int>(generated.size())}, mx::int32);
+        mx::eval(stacked, toks);
+        mx::save_safetensors(dump_logits_path,
+            std::unordered_map<std::string, mx::array>{{"logits", stacked}, {"tokens", toks}});
+        std::cerr << "dumped " << step_logits.size() << " steps to " << dump_logits_path << "\n";
+      }
     }
     const auto& exp = expected.first.at("logits");
     auto expf = mx::astype(exp, mx::float32);

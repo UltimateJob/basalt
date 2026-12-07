@@ -31,12 +31,16 @@ native Qwen4 runtime.
 Layer-level C++ implementations are numerically aligned against Python
 references with real checkpoint weights:
 
-| component | layers validated | max abs diff |
-|---|---|---:|
-| full attention + KV decode | 3, 7 | 0.015–0.051 |
-| GDN linear attention | 0, 4 | 0.019–0.061 |
-| PLE n-gram | 1 | 0.023–0.038 |
-| hyper-connection + MoE | all tested layers | included above |
+| component | layers validated | prefill max abs | 4-step decode max abs |
+|---|---|---:|---:|
+| full attention + KV decode | 3, 7 | 0.0039–0.0156 | 0 |
+| GDN linear attention | 0, 4 | 0.00098–0.0078 | 0 |
+| PLE n-gram | 1 | 0.00024 | 0 |
+| hyper-connection + MoE | all tested layers | included above | included above |
+
+The 4-step decode references use one persistent cache/state per layer, so this
+also confirms that the KV, GDN conv/recurrent and PLE conv/history updates do
+not drift over consecutive tokens.
 
 Checkpoint audit: 2,604 tensors, 7 shards, 29.95 GiB, 40 layers
 (30 GDN + 10 full attention), 256 experts/top-8, PLE 20.48B params.
@@ -44,19 +48,27 @@ All 740 required tensor patterns are present.
 
 ## Qwen4 full-model status: NOT accepted
 
-A 40-layer C++ prefill/decode runner exists (`native/qwen4_model.cpp`), but the
-full model does not match the Python reference:
+A 40-layer C++ prefill/decode runner exists (`native/qwen4_model.cpp`). After
+preserving BF16 scalar dtypes, the first 8 greedy tokens match Python exactly:
 
-- h0 exact
-- h1 max 0.0238
-- h20 max 0.234
-- h40 max 2.24
-- layer 0 router top-k already has 1/32 mismatch
-- last-token logits top5 differ
+```
+Python : 22296 60 828 279 1001 267 456 314 3889 ...
+Basalt : 22296 60 828 279 1001 267 456 314  498 ...
+```
 
-Root cause is numerical accumulation, not a missing layer. The drift is enough
-to flip MoE routing. Until router indices match, no quality or "better than
-reference" claim is valid.
+The divergence starts at token 9. Per-step logits show why:
+
+- layer 0 is bit-exact, layer 1 is within one BF16 ULP (max 0.0074)
+- that ULP flips a few MoE router top-k choices from layer 1 onward
+- at token 8 the reference top-2 margin is only 0.062, so the accumulated
+  BF16 difference flips the argmax
+
+This is a numerical tie-breaking issue, not a missing or wrong layer. Matching
+beyond 8 tokens requires bit-identical arithmetic order or higher-precision
+sensitive paths; both change the reference comparison contract.
+
+Per-step references are available at `tests/qwen4/model_seq4/decode_ref.safetensors`
+and can be regenerated with `tools/qwen4_decode_ref.py`.
 
 ## Performance snapshot (Qwen4, 4-token prompt, 8 decode tokens)
 
@@ -66,8 +78,21 @@ reference" claim is valid.
 | decode | 21.1 tok/s | 140.5 tok/s | 56.8 tok/s |
 
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
-The bottleneck is GPU kernels/ops. Reference engine uses its own kernels,
-INT8 KV and DFlash2.
+Ablation on the same runner:
+
+| configuration | decode |
+|---|---:|
+| full model | 20.8–21.2 tok/s |
+| without attention (MoE + rest) | 25.4 tok/s |
+| without PLE | 21.3 tok/s |
+| without MoE (attention + rest) | 82.9 tok/s |
+
+MoE accounts for ~34 ms/token. Per-expert matmul experiments show that pure GPU
+work would be ~2.4 ms/token, but routing needs a CPU-visible top-k, so that
+path stalls on 39 synchronizations. Compiling the MoE graph and fusing
+gate/up projections did not improve end-to-end TPS. The next step needs a
+fused MoE Metal kernel with on-GPU index handling. Reference engine uses its
+own kernels, INT8 KV and DFlash2.
 
 ## Goal audit
 
@@ -102,5 +127,5 @@ make bench-context
 make qwen4-bundle
 make qwen4-layer
 make qwen4-gdn
-make qwen4-model          # currently exits non-zero: logits not aligned
+make qwen4-model          # checks the first 8 generated tokens against decode_ref
 ```

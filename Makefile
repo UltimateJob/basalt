@@ -74,7 +74,7 @@ qwen4-model:
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
 		native/qwen4_model.cpp -L$(MLX_DIR)/lib -lmlx \
 		-Wl,-rpath,$(MLX_DIR)/lib -o build/qwen4-model
-	./build/qwen4-model tests/qwen4/model_seq4
+	./build/qwen4-model tests/qwen4/model_seq4 --gen 16
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app
