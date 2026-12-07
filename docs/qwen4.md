@@ -67,12 +67,16 @@ streams.
 Remaining in Stage 2: QSA/long context, quantized-weight path, and the remaining
 full-attention layers (11/15/.../39).
 
-### Stage 3: GDN linear attention
+### Stage 3: GDN linear attention (layer 0 and 4 validated)
 
 - in_proj_qkv / z / b / a, depthwise conv1d (kernel 4), q/k normalization
 - `fast::gated_delta_update` with conv state and recurrent state
 - gated RMSNorm + out_proj
-- Verification: prefill and one decode step against Python state/output.
+- Verification against Python prefill/decode:
+  - layer 0: prefill max 0.0192 / mean 0.0016; decode max 0.0214 / mean 0.0032
+  - layer 4: prefill max 0.0351 / mean 0.0024; decode max 0.0607 / mean 0.0105
+- The GDN path is BF16; decode recurrent state is float32 and accumulates
+  slightly more error than the full-attention KV path. Test: `make qwen4-gdn`.
 
 ### Stage 4: PLE + n-gram table
 

@@ -10,7 +10,7 @@ NATIVE := build/basalt-native
 SRC := src/main.cpp
 NATIVE_SRC := native/main.cpp
 
-.PHONY: all native qwen4-bundle qwen4-layer bench-native bench-native-1.5b bench-context audit-qwen4 run studio clean
+.PHONY: all native qwen4-bundle qwen4-layer qwen4-gdn bench-native bench-native-1.5b bench-context audit-qwen4 run studio clean
 
 all: $(BIN)
 
@@ -51,6 +51,8 @@ qwen4-bundle:
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --out tests/qwen4/layer3
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 3 --length 8 --out tests/qwen4/layer3_seq8
 	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 7 --length 8 --out tests/qwen4/layer7_seq8
+	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 0 --length 8 --out tests/qwen4/layer0_seq8
+	$(STUDIO_PY) tools/qwen4_layer_bundle.py --layer 4 --length 8 --out tests/qwen4/layer4_seq8
 
 qwen4-layer:
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
@@ -58,6 +60,12 @@ qwen4-layer:
 		-Wl,-rpath,$(MLX_DIR)/lib -o build/qwen4-layer
 	./build/qwen4-layer tests/qwen4/layer3
 	./build/qwen4-layer tests/qwen4/layer3_seq8
+
+qwen4-gdn:
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Iinclude -I$(MLX_DIR)/include \
+		native/qwen4_gdn_layer.cpp -L$(MLX_DIR)/lib -lmlx \
+		-Wl,-rpath,$(MLX_DIR)/lib -o build/qwen4-gdn
+	./build/qwen4-gdn tests/qwen4/layer0_seq8
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app

@@ -21,7 +21,7 @@ sys.path.insert(0, str(MLX_LM))
 from mlx_lm.models.qwen4_exp.config import ModelArgs  # noqa: E402
 from mlx_lm.models.qwen4_exp.layers import DecoderLayer  # noqa: E402
 from mlx_lm.layers.attention import create_attention_mask  # noqa: E402
-from mlx_lm.models.cache import CacheList, KVCache  # noqa: E402
+from mlx_lm.models.cache import ArraysCache, CacheList, KVCache  # noqa: E402
 
 
 def main() -> None:
@@ -89,7 +89,10 @@ def main() -> None:
     )
     mx.save_safetensors(str(out / "expected.safetensors"), {"hidden": result})
 
-    caches = CacheList(KVCache(), KVCache())
+    if qwen_args.text.layer_types[args.layer] == "full_attention":
+        caches = CacheList(KVCache(), KVCache())
+    else:
+        caches = ArraysCache(2)
     prefilled = layer(hidden, mask=mask, conv_mask=None, cache=caches, ids=ids, positions=None)
     mx.eval(prefilled)
     decode_hidden = mx.random.normal(
