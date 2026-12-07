@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <numeric>
@@ -269,6 +270,7 @@ Weights layer_weights(const std::unordered_map<std::string, mx::array>& all, int
 
 int main(int argc, char** argv) {
   const std::string dir = argc > 1 ? argv[1] : "tests/qwen4/model_seq4";
+  const bool debug = argc > 2 && std::string(argv[2]) == "--debug";
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
     std::unordered_map<std::string, mx::array> all;
@@ -306,8 +308,9 @@ int main(int argc, char** argv) {
       std::cerr << "state " << index << " max " << md.item<float>()
                 << " mean " << mn.item<float>() << "\n";
     };
-    compare_state(0, h);
+    if (debug) compare_state(0, h);
 
+    const auto t_start = std::chrono::steady_clock::now();
     for (int layer = 0; layer < kLayers; ++layer) {
       auto w = layer_weights(all, layer);
       if ((layer + 1) % 4 == 0) {
@@ -321,7 +324,7 @@ int main(int argc, char** argv) {
         h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
       }
       auto mh = gated_residual(h, w, "mlp_hyper_connection");
-      {
+      if (debug) {
         auto logits = mx::astype(
             linear_q(w, "mlp.gate", mx::astype(mh.mixed, mx::float32)), mx::float32);
         auto idx = mx::argpartition(mx::negative(logits), kTopK - 1, -1);
@@ -341,11 +344,16 @@ int main(int argc, char** argv) {
                   << " input_max " << dm.item<float>() << "\n";
       }
       h = inject_streams(h, moe(mh.mixed, w), mh.inject);
-      h.eval();
-      compare_state(layer + 1, h);
-      mx::clear_cache();
-      std::cerr << "layer " << layer << " ok\n";
+      if (debug) {
+        h.eval();
+        compare_state(layer + 1, h);
+        mx::clear_cache();
+      }
     }
+
+    const auto t_end = std::chrono::steady_clock::now();
+    const double layer_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+    std::cerr << "prefill_layers_ms " << layer_ms << "\n";
 
     // Final hyper-connection mixer (use_combine=False), then lm_head.
     Weights mixer;

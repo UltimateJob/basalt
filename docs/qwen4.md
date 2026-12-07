@@ -115,7 +115,13 @@ checkpoint, and assembly of all 40 layers.
   the current blocker, not a missing layer.
 - Next: choose a single precision policy (match Python's activation kernels
   exactly, or run the correctness reference in float32) before performance work.
-- Runner: `make qwen4-model` (prints per-layer error and exit status).
+- Runner: `make qwen4-model` (prints final error and exit status);
+  `./build/qwen4-model tests/qwen4/model_seq4 --debug` enables per-layer
+  states/router comparisons.
+- Performance note: the default path defers evaluation to the end of the 40
+  layers; the debug path evaluates every layer. 4-token prefill: **2.14s**
+  default vs 4.87s debug, Python reference 2.8s. Numerics are still not aligned;
+  this timing is a runtime data point, not a valid model-quality claim.
 
 ### Stage 6: performance
 

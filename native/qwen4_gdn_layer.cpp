@@ -330,7 +330,9 @@ int main(int argc, char** argv) {
     auto sig = mx::astype(mx::sigmoid(mx::astype(low, mx::float32)), mx::bfloat16);
     hyper_cmp("sig", sig);
     auto raw = mx::multiply(low, sig); hyper_cmp("raw", raw);
-    auto ww = silu(low); hyper_cmp("w", ww);
+    auto low_c = mx::contiguous(low);
+    auto ww = silu(low_c); hyper_cmp("w", ww);
+    auto wraw = mx::multiply(low_c, mx::sigmoid(low_c)); hyper_cmp("wraw", wraw);
     auto up = linear(ww, w["attn_hyper_connection.input_mix_weight_up.weight"]); hyper_cmp("up", up);
     auto ah = gated_residual(h, w, "attn_hyper_connection");
     hyper_cmp("mixed", ah.mixed);
