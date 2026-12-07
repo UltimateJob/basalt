@@ -71,15 +71,8 @@ mx::array expert_linear(const Weights& w, const std::string& name, int expert,
   auto qb = mx::take(w[name + ".biases"], expert, 0);
   return mx::quantized_matmul(x, qw, qs, qb, true, 64, 4, "affine");
 }
-auto silu_fn = mx::compile([](const std::vector<mx::array>& v) {
-  auto x = v[0];
-  return std::vector<mx::array>{mx::multiply(x, mx::sigmoid(x))};
-}, true);
-auto softplus_fn = mx::compile([](const std::vector<mx::array>& v) {
-  auto x = v[0];
-  return std::vector<mx::array>{mx::logaddexp(x, mx::zeros_like(x))};
-}, true);
-mx::array silu(const mx::array& x) { return silu_fn({x})[0]; }
+mx::array silu(const mx::array& x) { return mx::multiply(x, mx::sigmoid(x)); }
+
 mx::array group_rms_norm(const mx::array& x, const mx::array& w, int group) {
   auto shape = x.shape();
   const int seq = shape[1];
@@ -194,7 +187,7 @@ mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
   k = mx::multiply(mx::fast::rms_norm(k, std::nullopt, re), mx::array(inv));
   auto g = mx::exp(mx::negative(mx::multiply(
       mx::exp(mx::astype(w["linear_attn.A_log"], mx::float32)),
-      softplus_fn({mx::add(a, w["linear_attn.dt_bias"])})[0])));
+      mx::logaddexp(mx::add(a, w["linear_attn.dt_bias"]), mx::zeros_like(a)))));
   auto beta = mx::sigmoid(b);
   auto result = mx::fast::gated_delta_update(q, k, v, g, beta, state.recurrent, std::nullopt);
   auto y = result[0];
@@ -271,6 +264,10 @@ Weights layer_weights(const std::unordered_map<std::string, mx::array>& all, int
 int main(int argc, char** argv) {
   const std::string dir = argc > 1 ? argv[1] : "tests/qwen4/model_seq4";
   const bool debug = argc > 2 && std::string(argv[2]) == "--debug";
+  int gen_tokens = 0;
+  for (int i = 1; i < argc; ++i) {
+    if (std::string(argv[i]) == "--gen" && i + 1 < argc) gen_tokens = std::stoi(argv[i + 1]);
+  }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
     std::unordered_map<std::string, mx::array> all;
@@ -280,6 +277,13 @@ int main(int argc, char** argv) {
       auto shard = mx::load_safetensors(model_dir + buf);
       for (auto& [k, v] : shard.first) all.emplace(k, std::move(v));
       std::cerr << "loaded shard " << i << "\n";
+    }
+    {
+      std::vector<mx::array> all_arrays;
+      all_arrays.reserve(all.size());
+      for (auto& [k, v] : all) all_arrays.push_back(v);
+      mx::eval(all_arrays);
+      std::cerr << "weights evaluated\n";
     }
     auto input = mx::load_safetensors(dir + "/input.safetensors");
     auto expected = mx::load_safetensors(dir + "/expected_logits.safetensors");
@@ -310,15 +314,27 @@ int main(int argc, char** argv) {
     };
     if (debug) compare_state(0, h);
 
+    std::vector<Weights> layer_ws;
+    layer_ws.reserve(kLayers);
+    for (int i = 0; i < kLayers; ++i) layer_ws.push_back(layer_weights(all, i));
+    std::vector<KVCache> kv(kLayers);
+    std::vector<GDNState> gd(kLayers);
+
+    auto embed_ids = [&](const std::vector<int>& tokens) {
+      auto idx = mx::array(tokens.begin(), mx::Shape{1, static_cast<int>(tokens.size())}, mx::int32);
+      auto e = dequant(mx::take(eq, idx, 0), mx::take(es, idx, 0), mx::take(eb, idx, 0));
+      return mx::concatenate({e, e, e, e}, 2);
+    };
+
     const auto t_start = std::chrono::steady_clock::now();
     for (int layer = 0; layer < kLayers; ++layer) {
-      auto w = layer_weights(all, layer);
+      auto& w = layer_ws[layer];
       if ((layer + 1) % 4 == 0) {
-        KVCache cache;
+        auto& cache = kv[layer];
         auto ah = gated_residual(h, w, "attn_hyper_connection");
         h = inject_streams(h, full_attention(ah.mixed, w, cache), ah.inject);
       } else {
-        GDNState state;
+        auto& state = gd[layer];
         if (layer == 1) h = mx::add(h, ple(h, ids, w, state));
         auto ah = gated_residual(h, w, "attn_hyper_connection");
         h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
@@ -359,23 +375,69 @@ int main(int argc, char** argv) {
     Weights mixer;
     for (const auto& [k, v] : all) {
       if (!k.starts_with("model.hyper_connection_mixer.")) continue;
-      std::string n = k.substr(std::string("model.hyper_connection_mixer.").size());
-      mixer.map.emplace(n, v);
+      mixer.map.emplace(k.substr(std::string("model.hyper_connection_mixer.").size()), v);
     }
-    auto normed = group_rms_norm(h, mixer["hc_norm.weight"], kHidden);
-    auto down = linear_q(mixer, "input_mix_weight_down", normed);
-    auto low = mx::divide(mx::slice(down, {0, 0, 0}, {1, seq, kLowRank}), mx::array(static_cast<float>(kHC)));
-    auto up = linear_q(mixer, "input_mix_weight_up", silu(low));
-    auto gates = mx::reshape(mx::sigmoid(up), {1, seq, kHC, kHidden});
-    auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
-    h = mx::mean(mx::multiply(gates, streams), 2, false);
-
+    auto final_h = [&](mx::array x) {
+      const int n = x.shape()[1];
+      auto normed = group_rms_norm(x, mixer["hc_norm.weight"], kHidden);
+      auto down = linear_q(mixer, "input_mix_weight_down", normed);
+      auto low = mx::divide(mx::slice(down, {0, 0, 0}, {1, n, kLowRank}),
+                            mx::array(static_cast<float>(kHC)));
+      auto up = linear_q(mixer, "input_mix_weight_up", silu(low));
+      auto gates = mx::reshape(mx::sigmoid(up), {1, n, kHC, kHidden});
+      auto streams = mx::reshape(normed, {1, n, kHC, kHidden});
+      return mx::mean(mx::multiply(gates, streams), 2, false);
+    };
     Weights all_w;
     all_w.map = all;
-    auto logits = linear_q(all_w, "lm_head", h);
+    auto make_logits = [&](const mx::array& x) {
+      return mx::astype(linear_q(all_w, "lm_head", x), mx::float32);
+    };
+
+    h = final_h(h);
+    auto logits = make_logits(h);
     auto last = mx::astype(
         mx::slice(logits, {0, seq - 1, 0}, {1, seq, kVocab}), mx::float32);
     mx::eval(last);
+
+    std::vector<int> generated;
+    if (gen_tokens > 0) {
+      auto argmax_of = [](const mx::array& l) {
+        auto a = mx::argmax(mx::reshape(l, {kVocab}), -1);
+        mx::eval(a);
+        return a.item<int>();
+      };
+      generated.push_back(argmax_of(last));
+      const auto g0 = std::chrono::steady_clock::now();
+      for (int t = 1; t < gen_tokens; ++t) {
+        auto x = embed_ids({generated.back()});
+        for (int layer = 0; layer < kLayers; ++layer) {
+          auto& w = layer_ws[layer];
+          if ((layer + 1) % 4 == 0) {
+            auto& cache = kv[layer];
+            auto ah = gated_residual(x, w, "attn_hyper_connection");
+            x = inject_streams(x, full_attention(ah.mixed, w, cache), ah.inject);
+          } else {
+            auto& state = gd[layer];
+            if (layer == 1) x = mx::add(x, ple(x, {generated.back()}, w, state));
+            auto ah = gated_residual(x, w, "attn_hyper_connection");
+            x = inject_streams(x, gdn(ah.mixed, w, state), ah.inject);
+          }
+          auto mh = gated_residual(x, w, "mlp_hyper_connection");
+          x = inject_streams(x, moe(mh.mixed, w), mh.inject);
+        }
+        auto lg = make_logits(final_h(x));
+        mx::eval(lg);
+        generated.push_back(argmax_of(lg));
+      }
+      const auto g1 = std::chrono::steady_clock::now();
+      const double dec_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
+      std::cerr << "decode_ms " << dec_ms << " decode_tps "
+                << (generated.size() - 1) * 1000.0 / dec_ms << "\n";
+      std::cout << "generated";
+      for (int t : generated) std::cout << " " << t;
+      std::cout << "\n";
+    }
     const auto& exp = expected.first.at("logits");
     auto expf = mx::astype(exp, mx::float32);
     mx::eval(expf);
