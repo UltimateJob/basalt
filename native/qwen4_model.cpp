@@ -481,18 +481,22 @@ int main(int argc, char** argv) {
       h = embed_ids(chunk_ids);
       for (int layer = 0; layer < kLayers; ++layer) {
         auto& w = layer_ws[layer];
-        if ((layer + 1) % 4 == 0) {
-          auto& cache = kv[layer];
-          auto ah = gated_residual(h, w, "attn_hyper_connection");
-          h = inject_streams(h, full_attention(ah.mixed, w, cache), ah.inject);
-        } else {
-          auto& state = gd[layer];
-          if (layer == 1) h = mx::add(h, ple(h, chunk_ids, w, state));
-          auto ah = gated_residual(h, w, "attn_hyper_connection");
-          h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
+        if (!ablate_attn) {
+          if ((layer + 1) % 4 == 0) {
+            auto& cache = kv[layer];
+            auto ah = gated_residual(h, w, "attn_hyper_connection");
+            h = inject_streams(h, full_attention(ah.mixed, w, cache), ah.inject);
+          } else {
+            auto& state = gd[layer];
+            if (layer == 1 && !ablate_ple) h = mx::add(h, ple(h, chunk_ids, w, state));
+            auto ah = gated_residual(h, w, "attn_hyper_connection");
+            h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
+          }
         }
-        auto mh = gated_residual(h, w, "mlp_hyper_connection");
-        h = inject_streams(h, moe(mh.mixed, w), mh.inject);
+        if (!ablate_moe) {
+          auto mh = gated_residual(h, w, "mlp_hyper_connection");
+          h = inject_streams(h, moe(mh.mixed, w), mh.inject);
+        }
       }
       if (p1 < seq) { mx::eval(h); mx::clear_cache(); }
     }

@@ -133,7 +133,9 @@ here. The gap is QSA sparse attention, a state cache and speculative
 decode, not the model math itself.
 
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
-is required to approach the reference engine's TTFT. `--window N` is an
+is required to approach the reference engine's TTFT. A 30K ablation shows the
+layer loop splits into MoE ~58 s, attention ~12 s and the rest ~21 s, so the
+next prefill target is the unsorted expert gather, not attention alone. `--window N` is an
 optional local-attention fast mode for decode; it is off by default because
 it cannot recover content-selected long-range keys.
 
