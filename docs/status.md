@@ -77,6 +77,34 @@ and can be regenerated with `tools/qwen4_decode_ref.py`.
 | prefill (warm) | 0.97 s | 55 ms | ~62 ms |
 | decode | 21.1 tok/s | 140.5 tok/s | 56.8 tok/s |
 
+### Expert gather kernel selection
+
+The MoE gap is now traced to MLX kernel selection. With runtime compilation
+disabled (`MLX_METAL_RUNTIME_COMPILE=0`):
+
+- Python `gather_qmm` with the exact same x/weight/scale/bias/index shapes,
+  dtypes, group size, bits, mode and flags succeeds, so it uses a precompiled
+  `affine_gather_qmm_*` kernel.
+- The native call fails with
+  `Library gather_frontbfloat16_int32_int_2 is not loaded and runtime
+  compilation is disabled`, so it falls back to a runtime-compiled generic
+  gather that is about 8x slower.
+
+Chain timings on 39 layers (runtime input, one eval):
+
+| path | native | Python |
+|---|---:|---:|
+| hyper only | 2.45 ms | 3.8 ms |
+| shared expert | 1.69 ms | 1.14 ms |
+| expert gather | 31.6 ms | 3.77 ms |
+| hyper + expert + shared | 35.7 ms | 8.56 ms |
+
+Workarounds tried and rejected: fused gate/up gather, per-layer compiled
+graphs, whole-graph compile, sorted indices, int32 indices, per-expert
+`quantized_matmul` with GPU `take`, and dequantize + dense matmul. The next
+step is to make the native path select the precompiled AOT gather kernel
+instead of the JIT `gather_front` fallback.
+
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
 Ablation on the same runner:
 
