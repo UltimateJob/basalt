@@ -558,11 +558,9 @@ int main(int argc, char** argv) {
       return mx::astype(linear_q(all_w, "lm_head", x), mx::float32);
     };
 
-    h = final_h(h);
-    auto logits = make_logits(h);
-    const int out_seq = logits.shape()[1];
-    auto last = mx::astype(
-        mx::slice(logits, {0, out_seq - 1, 0}, {1, out_seq, kVocab}), mx::float32);
+    const int hseq = h.shape()[1];
+    h = final_h(mx::slice(h, {0, hseq - 1, 0}, {1, hseq, kHC * kHidden}));
+    auto last = mx::astype(make_logits(h), mx::float32);
     mx::eval(last);
 
     std::vector<int> generated;
@@ -653,7 +651,9 @@ int main(int argc, char** argv) {
     }
     if (expected.first.find("logits") == expected.first.end()) return 0;
     const auto& exp = expected.first.at("logits");
-    auto expf = mx::astype(exp, mx::float32);
+    const int eseq = exp.shape()[1];
+    auto expf = mx::astype(
+        mx::slice(exp, {0, eseq - 1, 0}, {1, eseq, kVocab}), mx::float32);
     mx::eval(expf);
     auto diff = mx::astype(mx::abs(mx::subtract(last, expf)), mx::float32);
     auto md = mx::max(diff, false); auto mn = mx::mean(diff, false);
