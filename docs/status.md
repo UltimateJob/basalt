@@ -103,7 +103,11 @@ Workarounds tried and rejected: fused gate/up gather, per-layer compiled
 graphs, whole-graph compile, sorted indices, int32 indices, per-expert
 `quantized_matmul` with GPU `take`, and dequantize + dense matmul. The next
 step is to make the native path select the precompiled AOT gather kernel
-instead of the JIT `gather_front` fallback.
+instead of the JIT `gather_front` fallback. MLX 0.32.5 routes `gather_qmm`
+to `gather_qmm_nax` when NAX is available, transposed and K is 64-aligned;
+`mx::metal::is_nax_available()` returns true in the native process, so the
+next check is a Metal capture of the actual dispatched kernel name
+(`MTL_CAPTURE_ENABLED=1` is required for `start_capture`).
 
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
 Ablation on the same runner:
