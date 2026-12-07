@@ -27,6 +27,7 @@ constexpr float kAttnScale = 1.0f / 16.0f;
 constexpr int kKeyDim = 16 * 128, kValueDim = 32 * 128;
 constexpr int kConvDim = 2 * kKeyDim + kValueDim, kConvKernel = 4;
 constexpr int kPleDim = 2048, kPleHeads = 16, kPleHeadDim = 128, kPleConv = 9;
+int g_window = 0;
 constexpr int kEos = 248044, kVocab = 248320;
 const int64_t kPleSizes[16] = {10000019,10000079,10000103,10000121,10000139,10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,10000339};
 const int64_t kPleMults[3] = {23703573157769LL, 20109073645365LL, 8052911324071LL};
@@ -215,15 +216,24 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
     for (int s0 = 0; s0 < seq; s0 += block) {
       const int s1 = std::min(seq, s0 + block);
       auto qb = mx::slice(q, {0, 0, s0, 0}, {1, kHeads, s1, kHeadDim});
-      auto kb = mx::slice(cache.keys, {0, 0, 0, 0},
-                          {1, kKVHeads, base + s1, kHeadDim});
-      auto vb = mx::slice(cache.values, {0, 0, 0, 0},
-                          {1, kKVHeads, base + s1, kHeadDim});
+      const int kv_end = base + s1;
+      const int kv_start = (g_window > 0) ? std::max(0, kv_end - g_window) : 0;
+      auto kb = mx::slice(cache.keys, {0, 0, kv_start, 0},
+                          {1, kKVHeads, kv_end, kHeadDim});
+      auto vb = mx::slice(cache.values, {0, 0, kv_start, 0},
+                          {1, kKVHeads, kv_end, kHeadDim});
       parts.push_back(mx::fast::scaled_dot_product_attention(
           qb, kb, vb, kAttnScale, -1, "causal"));
     }
     out = mx::concatenate(parts, 2);
   } else {
+    if (g_window > 0 && keys.shape()[2] > g_window) {
+      const int start = keys.shape()[2] - g_window;
+      keys = mx::slice(keys, {0, 0, start, 0},
+                       {1, kKVHeads, keys.shape()[2], kHeadDim});
+      values = mx::slice(values, {0, 0, start, 0},
+                         {1, kKVHeads, values.shape()[2], kHeadDim});
+    }
     out = mx::fast::scaled_dot_product_attention(
         q, keys, values, kAttnScale, -1, seq > 1 ? "causal" : "");
   }
@@ -363,6 +373,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--ablate-moe") ablate_moe = true;
     if (std::string(argv[i]) == "--ablate-attn") ablate_attn = true;
     if (std::string(argv[i]) == "--ablate-ple") ablate_ple = true;
+    if (std::string(argv[i]) == "--window" && i + 1 < argc) g_window = std::stoi(argv[i + 1]);
   }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
@@ -463,7 +474,7 @@ int main(int argc, char** argv) {
     }
 
     const auto t_start = std::chrono::steady_clock::now();
-    const int chunk = std::min(seq, 4096);
+    const int chunk = std::min(seq, 8192);
     for (int p0 = 0; p0 < seq; p0 += chunk) {
       const int p1 = std::min(seq, p0 + chunk);
       std::vector<int> chunk_ids(ids.begin() + p0, ids.begin() + p1);

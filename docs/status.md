@@ -118,9 +118,10 @@ contexts runnable:
 | context | prefill | decode |
 |---|---:|---:|
 | 4 | ~1.0 s | 42 tok/s |
-| 8K | 11.1 s | 27 tok/s |
-| 16K | 35.8 s | 20 tok/s |
-| 30K | 91.7 s | 21 tok/s |
+| 8K | ~8 s | 26 tok/s |
+| 16K | 23.9 s | 23.6 tok/s |
+| 30K | 75.3 s | 19.5 tok/s |
+| 30K `--window 4096` | 69.9 s | 35.6 tok/s |
 
 Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
 instead of a second full-prompt pass.
@@ -131,7 +132,9 @@ here. The gap is QSA sparse attention, a state cache and speculative
 decode, not the model math itself.
 
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
-is required to approach the reference engine's TTFT.
+is required to approach the reference engine's TTFT. `--window N` is an
+optional local-attention fast mode for decode; it is off by default because
+it cannot recover content-selected long-range keys.
 
 The decode expert path now selects the eight expert weight blocks with one GPU
 `take` and evaluates them with a single batched `quantized_matmul` per
