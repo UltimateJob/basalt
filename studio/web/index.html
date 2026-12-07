@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Basalt Studio</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40"><path d="M20 3 34 11v18L20 37 6 29V11L20 3Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 10l7 4v8l-7 4-7-4v-8l7-4Z" fill="currentColor" opacity=".18"/><path d="M20 10v20M13 14l14 8M27 14l-14 8" stroke="currentColor" stroke-width="1" opacity=".55"/></svg>
+        </div>
+        <div>
+          <div class="brand-name">BASALT</div>
+          <div class="brand-sub">STUDIO · LOCAL</div>
+        </div>
+      </div>
+
+      <button id="new-chat" class="new-chat" type="button">
+        <span class="plus">+</span> New session
+      </button>
+
+      <section class="rail-section">
+        <div class="section-head"><span>ENGINE</span><i id="engine-dot" class="dot"></i></div>
+        <div id="model-list" class="model-list"></div>
+        <div class="engine-meta">
+          <span id="engine-phase">idle</span>
+          <button id="stop-engine" class="link-btn" type="button">Stop</button>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="section-head"><span>WORKSPACE</span></div>
+        <div id="workspace-path" class="workspace mono">—</div>
+      </section>
+
+      <section class="rail-section grow">
+        <div class="section-head"><span>SESSIONS</span><span id="session-count" class="count">0</span></div>
+        <div id="session-list" class="session-list"></div>
+      </section>
+
+      <div class="rail-foot">
+        <span>v0.1.0</span>
+        <button id="settings-btn" class="link-btn" type="button">Settings</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">LOCAL RUNTIME</div>
+          <h1 id="chat-title">New session</h1>
+        </div>
+        <div class="top-status">
+          <span id="status-pill" class="pill"><i></i><span id="status-text">idle</span></span>
+          <span id="model-pill" class="pill ghost">no model</span>
+        </div>
+      </header>
+
+      <section id="messages" class="messages" aria-live="polite">
+        <div class="empty" id="empty-state">
+          <div class="empty-mark">
+            <svg viewBox="0 0 80 80"><path d="M40 6 70 23v34L40 74 10 57V23L40 6Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40 21l15 9v20l-15 9-15-9V30l15-9Z" fill="currentColor" opacity=".12"/></svg>
+          </div>
+          <h2>Local intelligence,<br>on your own metal.</h2>
+          <p>Talk to a local model, or switch on Agent and let it work inside this workspace. Writes and shell commands ask for approval first.</p>
+          <div class="suggestions">
+            <button type="button" data-suggestion="用三句话解释这个仓库是做什么的。">Explain this repo</button>
+            <button type="button" data-suggestion="列出当前 workspace 根目录下的文件和目录，并总结结构。">Map the workspace</button>
+            <button type="button" data-suggestion="写一个 C++20 的 Metal 矩阵乘法骨架，并解释内存布局。">Draft a Metal kernel</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="composer-wrap">
+        <div id="metrics" class="metrics"></div>
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" placeholder="Ask your local model, or let the agent inspect this workspace…"></textarea>
+          <div class="composer-row">
+            <div class="toggles">
+              <button type="button" id="agent-toggle" class="chip" title="Let the model inspect the workspace with tools">Agent</button>
+              <button type="button" id="think-toggle" class="chip" title="Show the model's reasoning">Think</button>
+            </div>
+            <div class="send-wrap">
+              <span id="hint" class="hint">↵ send · ⇧↵ newline</span>
+              <button id="send" class="send" type="submit">Send</button>
+              <button id="stop" class="send stop hidden" type="button">Stop</button>
+            </div>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <div id="settings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">RUNTIME</div>
+          <h2 id="settings-title">Settings</h2>
+        </div>
+        <button id="settings-close" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <label class="field">
+        <span>System prompt</span>
+        <textarea id="sys-prompt" rows="4"></textarea>
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span>Temperature</span>
+          <input id="temperature" type="number" min="0" max="2" step="0.1">
+        </label>
+        <label class="field">
+          <span>Max tokens</span>
+          <input id="max-tokens" type="number" min="32" max="8192" step="32">
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="settings-reset" class="ghost-btn" type="button">Reset</button>
+        <button id="settings-save" class="primary-btn" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

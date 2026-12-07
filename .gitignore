@@ -1,0 +1,16 @@
+.DS_Store
+
+# Build output
+build/
+.build/
+DerivedData/
+*.o
+*.dylib
+*.metallib
+
+# Local tooling
+.venv/
+__pycache__/
+*.pyc
+*.log
+.basalt/

@@ -1,0 +1,1 @@
+"""Basalt Studio: local chat UI and workspace agent."""
