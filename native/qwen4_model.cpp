@@ -127,28 +127,21 @@ mx::array switch_glu(const mx::array& x, const mx::array& idx, const Weights& w)
 mx::array switch_glu_batched(const mx::array& x, const mx::array& idx,
                                const Weights& w) {
   auto flat = mx::flatten(idx);
-  auto bmm = [&](const mx::array& xin, const std::string& b) {
-    auto wb = mx::reshape(mx::take(w[b + ".weight"], flat, 0),
-                          {1, 1, kTopK, w[b + ".weight"].shape()[1],
-                           w[b + ".weight"].shape()[2]});
-    auto sb = mx::reshape(mx::take(w[b + ".scales"], flat, 0),
-                          {1, 1, kTopK, w[b + ".scales"].shape()[1],
-                           w[b + ".scales"].shape()[2]});
-    auto bb = mx::reshape(mx::take(w[b + ".biases"], flat, 0),
-                          {1, 1, kTopK, w[b + ".biases"].shape()[1],
-                           w[b + ".biases"].shape()[2]});
+  auto bmm = [&](const mx::array& xin, const std::string& b, bool expand) {
+    auto wb = mx::take(w[b + ".weight"], flat, 0);
+    auto sb = mx::take(w[b + ".scales"], flat, 0);
+    auto bb = mx::take(w[b + ".biases"], flat, 0);
     auto xb = xin;
-    if (xin.ndim() == 3) {
+    if (expand) {
       const int k = xin.shape()[2];
-      xb = mx::broadcast_to(mx::reshape(xin, {1, 1, 1, 1, k}),
-                            {1, 1, kTopK, 1, k});
+      xb = mx::broadcast_to(mx::reshape(xin, {1, 1, k}), {kTopK, 1, k});
     }
     return mx::quantized_matmul(xb, wb, sb, bb, true, 64, 4, "affine");
   };
-  auto gu = bmm(x, "mlp.switch_mlp.gate_up_proj");
+  auto gu = bmm(x, "mlp.switch_mlp.gate_up_proj", true);
   auto parts = mx::split(gu, 2, -1);
   auto act = mx::multiply(silu(parts[1]), parts[0]);
-  auto down = bmm(act, "mlp.switch_mlp.down_proj");
+  auto down = bmm(act, "mlp.switch_mlp.down_proj", false);
   return mx::reshape(down, {1, 1, kTopK, kHidden});
 }
 
@@ -470,7 +463,7 @@ int main(int argc, char** argv) {
     }
 
     const auto t_start = std::chrono::steady_clock::now();
-    const int chunk = std::min(seq, 2048);
+    const int chunk = std::min(seq, 4096);
     for (int p0 = 0; p0 < seq; p0 += chunk) {
       const int p1 = std::min(seq, p0 + chunk);
       std::vector<int> chunk_ids(ids.begin() + p0, ids.begin() + p1);

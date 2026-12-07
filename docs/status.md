@@ -117,10 +117,10 @@ contexts runnable:
 
 | context | prefill | decode |
 |---|---:|---:|
-| 4 | ~1.0 s | 41 tok/s |
-| 8K | ~30 s | 22 tok/s |
-| 16K | 41.6 s | 26 tok/s |
-| 30K | 88.7 s | 23.5 tok/s |
+| 4 | ~1.0 s | 42 tok/s |
+| 8K | ~20 s | 22 tok/s |
+| 16K | 34.6 s | 25.8 tok/s |
+| 30K | 88.8 s | 23.0 tok/s |
 
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
 is required to approach the reference engine's TTFT.
