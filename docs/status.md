@@ -111,10 +111,19 @@ next check is a Metal capture of the actual dispatched kernel name
 
 C++ decode profiling: graph construction ~1.2 ms/token, GPU eval ~46 ms/token.
 KV caches are preallocated and updated with `slice_update`, so decode no
-longer copies the whole prefix every token. A synthetic 8K prompt decodes at
-29.3 tok/s (short prompt: 40.5). A 30K prefill currently exhausts Metal
-memory because full attention has no sparse/QSA budget yet; that remains the
-next long-context requirement.
+longer copies the whole prefix every token. Prefill is streamed in 2K-token
+chunks through all 40 layers, which bounds activation memory and makes long
+contexts runnable:
+
+| context | prefill | decode |
+|---|---:|---:|
+| 4 | ~1.0 s | 41 tok/s |
+| 8K | ~30 s | 22 tok/s |
+| 16K | 41.6 s | 26 tok/s |
+| 30K | 88.7 s | 23.5 tok/s |
+
+Long-context prefill is still O(N^2) in full attention; QSA sparse selection
+is required to approach the reference engine's TTFT.
 
 The decode expert path now selects the eight expert weight blocks with one GPU
 `take` and evaluates them with a single batched `quantized_matmul` per

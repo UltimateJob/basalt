@@ -214,8 +214,26 @@ mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
                         {1, kKVHeads, cache.offset, kHeadDim});
   auto values = mx::slice(cache.values, {0, 0, 0, 0},
                           {1, kKVHeads, cache.offset, kHeadDim});
-  auto out = mx::fast::scaled_dot_product_attention(
-      q, keys, values, kAttnScale, -1, seq > 1 ? "causal" : "");
+  mx::array out = mx::zeros({1, kHeads, seq, kHeadDim}, q.dtype());
+  if (seq > 256) {
+    const int block = 256;
+    const int base = cache.offset - seq;
+    std::vector<mx::array> parts;
+    for (int s0 = 0; s0 < seq; s0 += block) {
+      const int s1 = std::min(seq, s0 + block);
+      auto qb = mx::slice(q, {0, 0, s0, 0}, {1, kHeads, s1, kHeadDim});
+      auto kb = mx::slice(cache.keys, {0, 0, 0, 0},
+                          {1, kKVHeads, base + s1, kHeadDim});
+      auto vb = mx::slice(cache.values, {0, 0, 0, 0},
+                          {1, kKVHeads, base + s1, kHeadDim});
+      parts.push_back(mx::fast::scaled_dot_product_attention(
+          qb, kb, vb, kAttnScale, -1, "causal"));
+    }
+    out = mx::concatenate(parts, 2);
+  } else {
+    out = mx::fast::scaled_dot_product_attention(
+        q, keys, values, kAttnScale, -1, seq > 1 ? "causal" : "");
+  }
   out = mx::reshape(mx::transpose(out, {0, 2, 1, 3}), {1, seq, kHeads * kHeadDim});
   gate = mx::reshape(gate, {1, seq, kHeads * kHeadDim});
   return linear_q(w, "self_attn.o_proj", mx::multiply(out, mx::sigmoid(gate)));
@@ -429,7 +447,8 @@ int main(int argc, char** argv) {
 
     // Warm the layer kernels and then reset caches before timing.
     {
-      auto wh = embed_ids(ids);
+      std::vector<int> warm_ids(ids.begin(), ids.begin() + std::min<int>(4, seq));
+      auto wh = embed_ids(warm_ids);
       for (int layer = 0; layer < kLayers; ++layer) {
         auto& w = layer_ws[layer];
         if ((layer + 1) % 4 == 0) {
@@ -438,7 +457,7 @@ int main(int argc, char** argv) {
           wh = inject_streams(wh, full_attention(ah.mixed, w, cache), ah.inject);
         } else {
           auto& state = gd[layer];
-          if (layer == 1) wh = mx::add(wh, ple(wh, ids, w, state));
+          if (layer == 1) wh = mx::add(wh, ple(wh, warm_ids, w, state));
           auto ah = gated_residual(wh, w, "attn_hyper_connection");
           wh = inject_streams(wh, gdn(ah.mixed, w, state), ah.inject);
         }
@@ -451,46 +470,28 @@ int main(int argc, char** argv) {
     }
 
     const auto t_start = std::chrono::steady_clock::now();
-    for (int layer = 0; layer < kLayers; ++layer) {
-      auto& w = layer_ws[layer];
-      if ((layer + 1) % 4 == 0) {
-        auto& cache = kv[layer];
-        auto ah = gated_residual(h, w, "attn_hyper_connection");
-        h = inject_streams(h, full_attention(ah.mixed, w, cache), ah.inject);
-      } else {
-        auto& state = gd[layer];
-        if (layer == 1) h = mx::add(h, ple(h, ids, w, state));
-        auto ah = gated_residual(h, w, "attn_hyper_connection");
-        h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
+    const int chunk = std::min(seq, 2048);
+    for (int p0 = 0; p0 < seq; p0 += chunk) {
+      const int p1 = std::min(seq, p0 + chunk);
+      std::vector<int> chunk_ids(ids.begin() + p0, ids.begin() + p1);
+      h = embed_ids(chunk_ids);
+      for (int layer = 0; layer < kLayers; ++layer) {
+        auto& w = layer_ws[layer];
+        if ((layer + 1) % 4 == 0) {
+          auto& cache = kv[layer];
+          auto ah = gated_residual(h, w, "attn_hyper_connection");
+          h = inject_streams(h, full_attention(ah.mixed, w, cache), ah.inject);
+        } else {
+          auto& state = gd[layer];
+          if (layer == 1) h = mx::add(h, ple(h, chunk_ids, w, state));
+          auto ah = gated_residual(h, w, "attn_hyper_connection");
+          h = inject_streams(h, gdn(ah.mixed, w, state), ah.inject);
+        }
+        auto mh = gated_residual(h, w, "mlp_hyper_connection");
+        h = inject_streams(h, moe(mh.mixed, w), mh.inject);
       }
-      auto mh = gated_residual(h, w, "mlp_hyper_connection");
-      if (debug) {
-        auto logits = mx::astype(
-            linear_q(w, "mlp.gate", mx::astype(mh.mixed, mx::float32)), mx::float32);
-        auto idx = mx::argpartition(mx::negative(logits), kTopK - 1, -1);
-        idx = mx::slice(idx, {0, 0, 0}, {1, seq, kTopK});
-        auto flat_idx = mx::reshape(idx, {seq * kTopK});
-        mx::eval(flat_idx);
-        auto exp_idx = mx::slice(route_ref.first.at("idx"), {layer, 0}, {layer + 1, seq * kTopK});
-        mx::eval(exp_idx);
-        const int* a = flat_idx.data<int>();
-        const int* b = exp_idx.data<int>();
-        int mism = 0;
-        for (int k = 0; k < seq * kTopK; ++k) if (a[k] != b[k]) ++mism;
-        auto exp_x = mx::slice(mlp_ref.first.at("x"), {layer, 0, 0, 0}, {layer + 1, 1, seq, kHidden});
-        auto d = mx::astype(mx::abs(mx::subtract(mh.mixed, exp_x)), mx::float32);
-        auto dm = mx::max(d, false); mx::eval(dm);
-        std::cerr << "router " << layer << " mism " << mism << "/" << seq * kTopK
-                  << " input_max " << dm.item<float>() << "\n";
-      }
-      h = inject_streams(h, moe(mh.mixed, w), mh.inject);
-      if (debug) {
-        h.eval();
-        compare_state(layer + 1, h);
-        mx::clear_cache();
-      }
+      if (p1 < seq) { mx::eval(h); mx::clear_cache(); }
     }
-
     const auto t_end = std::chrono::steady_clock::now();
     const double layer_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
     std::cerr << "prefill_layers_ms " << layer_ms << "\n";
@@ -520,8 +521,9 @@ int main(int argc, char** argv) {
 
     h = final_h(h);
     auto logits = make_logits(h);
+    const int out_seq = logits.shape()[1];
     auto last = mx::astype(
-        mx::slice(logits, {0, seq - 1, 0}, {1, seq, kVocab}), mx::float32);
+        mx::slice(logits, {0, out_seq - 1, 0}, {1, out_seq, kVocab}), mx::float32);
     mx::eval(last);
 
     std::vector<int> generated;
