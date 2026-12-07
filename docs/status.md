@@ -118,9 +118,12 @@ contexts runnable:
 | context | prefill | decode |
 |---|---:|---:|
 | 4 | ~1.0 s | 42 tok/s |
-| 8K | 11.1 s | 21 tok/s |
-| 16K | 34.6 s | 25.8 tok/s |
-| 30K | 88.8 s | 23.0 tok/s |
+| 8K | 11.1 s | 27 tok/s |
+| 16K | 35.8 s | 20 tok/s |
+| 30K | 91.7 s | 21 tok/s |
+
+Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
+instead of a second full-prompt pass.
 
 Long-context prefill is still O(N^2) in full attention; QSA sparse selection
 is required to approach the reference engine's TTFT.
