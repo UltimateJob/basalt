@@ -3,11 +3,14 @@ CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Iinclude
 
 QWEN_ROOT ?= ../qwen4-local
 STUDIO_PY := $(abspath $(QWEN_ROOT))/engines/mlx-venv/bin/python
+MLX_DIR := $(abspath $(QWEN_ROOT))/engines/mlx-venv/lib/python3.12/site-packages/mlx
 
 BIN := build/basalt
+NATIVE := build/basalt-native
 SRC := src/main.cpp
+NATIVE_SRC := native/main.cpp
 
-.PHONY: all run studio clean
+.PHONY: all native bench-native bench-native-1.5b run studio clean
 
 all: $(BIN)
 
@@ -15,8 +18,26 @@ $(BIN): $(SRC) include/basalt/version.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(SRC) -o $(BIN)
 
+native: $(NATIVE)
+
+$(NATIVE): $(NATIVE_SRC)
+	@mkdir -p build
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -I$(MLX_DIR)/include \
+		$(NATIVE_SRC) -L$(MLX_DIR)/lib -lmlx \
+		-Wl,-rpath,$(MLX_DIR)/lib -o $(NATIVE)
+
 run: all
 	./$(BIN)
+
+bench-native: native
+	$(STUDIO_PY) bench/native_tps.py --model models/qwen2.5-0.5b-4bit \
+		--native $(NATIVE) --runs 3 --max-tokens 128
+
+bench-native-1.5b: native
+	$(STUDIO_PY) bench/native_tps.py --model models/qwen2.5-1.5b-4bit \
+		--native $(NATIVE) --runs 3 --max-tokens 128 \
+		--native-args "--hidden 1536 --layers 28 --heads 12 --kv-heads 2 --head-dim 128 --intermediate 8960 --vocab 151936" \
+		--out benchmarks/native_tps_1.5b.json
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app

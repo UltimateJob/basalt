@@ -49,14 +49,41 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 └──────────────────────────────────────────────┘
 ```
 
-## First milestone
+## Native v0.1 (done)
 
-在 M 系列 Mac 上加载 Qwen4-35B-A3B 的 MLX 4-bit 权重，完成单请求 greedy decode，并记录基线：
+`native/` 是一个 C++20 + MLX Metal 后端的最小原生运行时，不是 Python 包装层：
 
-- 冷 TTFT（10K / 30K）
-- decode TPS
-- 常驻内存 / 专家内存
-- 首个 token 的正确性
+- 直接加载 MLX affine 4-bit safetensors（uint32 + scales/biases）
+- 预打包 QKV / gate-up 权重
+- GQA 直通 attention，不做 K/V 复制
+- 整段 causal prefill + 单 token 流水线 decode（`async_eval`）
+- 同权重、同 token IDs 与 mlx-lm 对比
+
+结果（Qwen2.5-0.5B-4bit，M5 Pro，128 tokens）：
+
+| metric | Basalt Native | mlx-lm | delta |
+|---|---:|---:|---:|
+| decode TPS | **440.0** | 433.2 | **+1.6%** |
+| total TPS | **438.3** | 424.3 | **+3.3%** |
+| prefill | **3.4 ms** | 8.5 ms | **2.5x** |
+| prompt TPS | **1470.4** | 592.4 | **2.48x** |
+| 输出一致性 | 128/128 | 128/128 | exact |
+
+1.5B 4-bit（同 harness，128 tokens）：
+
+| metric | Basalt Native | mlx-lm | delta |
+|---|---:|---:|---:|
+| decode TPS | 202.8 | 204.7 | -0.9% |
+| total TPS | **202.3** | 201.3 | **+0.5%** |
+| prefill | **6.3 ms** | 15.5 ms | **2.5x** |
+| prompt TPS | **815.9** | 323.2 | **2.5x** |
+| 输出一致性 | 128/128 | 128/128 | exact |
+
+BF16 0.5B：197.8 vs 200.8 tok/s。4-bit 是当前 TPS 的主要来源；模型变大后
+decode 与基线接近，优势主要来自 C++ 控制面和批量 prefill。
+
+35B MoE / 长上下文 / 自研 Metal 内核仍在路线图上，细节见
+[docs/architecture.md](docs/architecture.md)。
 
 ## Stack (proposed)
 
@@ -80,15 +107,29 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 ## Status
 
 - `basalt` CLI：可编译
+- Basalt Native：0.5B dense 4-bit decode / prefill 可运行
 - Studio：可运行（模型后端适配器：MLX / llama.cpp）
-- 原生 Metal 内核：下一阶段
+- 自研 Metal 内核、MoE、长上下文：下一阶段
 
 ## Build
 
 ```bash
 make
 ./build/basalt
+make native
 ```
+
+## Benchmark
+
+```bash
+# 需要先准备 Qwen2.5-0.5B-Instruct-4bit 到 models/qwen2.5-0.5b-4bit
+make bench-native
+# 或
+engines/mlx-venv/bin/python bench/native_tps.py \
+  --model models/qwen2.5-0.5b-4bit --native build/basalt-native --runs 3
+```
+
+结果写入 `benchmarks/native_tps.json`。
 
 ## Run Studio
 
