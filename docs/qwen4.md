@@ -125,6 +125,13 @@ checkpoint, and assembly of all 40 layers.
   from 3.8 to 12.7 tok/s; removing compiled activations moved it back to 10.8.
   Setting the Metal wired limit to the recommended 55.66GB moved decode to
   **21.0 tok/s**. Python mlx-lm on the same 4-token prompt/8 tokens: **56.8 tok/s**.
+- Reference engine, same Qwen4 4-bit weights, short prompt (35 prompt tokens):
+  **TTFT 55 ms, decode 140.5 tok/s** (warm, int8 KV, DFlash2). This is the
+  current target: our C++ is ~30x slower at prefill and ~6.7x slower at decode.
+  The 4-token prefill is 1.63s; per-token decode is ~47ms.
+- Decode profiling: graph construction 8.2ms total for 7 tokens (~1.2ms/token);
+  GPU eval 329ms (~47ms/token). The bottleneck is GPU kernels/ops, not Python
+  or graph construction.
 - Numerics are still not aligned; these timings are runtime data points, not a
   valid model-quality claim. The next performance work is pipeline/async decode,
   fused hyper/GDN/MoE, and expert/PLE residency.

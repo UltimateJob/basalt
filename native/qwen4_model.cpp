@@ -266,8 +266,10 @@ int main(int argc, char** argv) {
   const std::string dir = argc > 1 ? argv[1] : "tests/qwen4/model_seq4";
   const bool debug = argc > 2 && std::string(argv[2]) == "--debug";
   int gen_tokens = 0;
+  bool profile = false;
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--gen" && i + 1 < argc) gen_tokens = std::stoi(argv[i + 1]);
+    if (std::string(argv[i]) == "--profile") profile = true;
   }
   const std::string model_dir = "/Users/insightos/workspace/qwen4-local/models/mlx-4bit";
   try {
@@ -417,10 +419,13 @@ int main(int argc, char** argv) {
       };
       generated.push_back(argmax_of(last));
       const auto g0 = std::chrono::steady_clock::now();
+      double build_ms = 0.0, eval_ms = 0.0;
       for (int t = 1; t < gen_tokens; ++t) {
+        const auto b0 = std::chrono::steady_clock::now();
         auto x = embed_ids({generated.back()});
         for (int layer = 0; layer < kLayers; ++layer) {
           auto& w = layer_ws[layer];
+          const auto p0 = std::chrono::steady_clock::now();
           if ((layer + 1) % 4 == 0) {
             auto& cache = kv[layer];
             auto ah = gated_residual(x, w, "attn_hyper_connection");
@@ -431,17 +436,32 @@ int main(int argc, char** argv) {
             auto ah = gated_residual(x, w, "attn_hyper_connection");
             x = inject_streams(x, gdn(ah.mixed, w, state), ah.inject);
           }
+          if (profile) mx::eval(x);
+          const auto p1 = std::chrono::steady_clock::now();
           auto mh = gated_residual(x, w, "mlp_hyper_connection");
           x = inject_streams(x, moe(mh.mixed, w), mh.inject);
+          if (profile) mx::eval(x);
+          const auto p2 = std::chrono::steady_clock::now();
+          if (profile && t == 1) {
+            std::cerr << "profile layer " << layer
+                      << " attn_ms " << std::chrono::duration<double, std::milli>(p1 - p0).count()
+                      << " mlp_ms " << std::chrono::duration<double, std::milli>(p2 - p1).count()
+                      << "\n";
+          }
         }
         auto lg = make_logits(final_h(x));
+        const auto b1 = std::chrono::steady_clock::now();
         mx::eval(lg);
+        const auto b2 = std::chrono::steady_clock::now();
+        build_ms += std::chrono::duration<double, std::milli>(b1 - b0).count();
+        eval_ms += std::chrono::duration<double, std::milli>(b2 - b1).count();
         generated.push_back(argmax_of(lg));
       }
       const auto g1 = std::chrono::steady_clock::now();
       const double dec_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
       std::cerr << "decode_ms " << dec_ms << " decode_tps "
-                << (generated.size() - 1) * 1000.0 / dec_ms << "\n";
+                << (generated.size() - 1) * 1000.0 / dec_ms
+                << " build_ms " << build_ms << " eval_ms " << eval_ms << "\n";
       std::cout << "generated";
       for (int t : generated) std::cout << " " << t;
       std::cout << "\n";
