@@ -97,8 +97,8 @@ Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string
   auto mixed = mx::mean(mx::multiply(gates, streams), 2, false);
   auto inject = mx::slice(down, {0, 0, kLowRank}, {1, seq, kLowRank + kHC});
   inject = mx::multiply(
-      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC)))),
-      mx::array(2.0f));
+      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC), inject.dtype()))),
+      mx::array(2.0f, inject.dtype()));
   return {mixed, inject};
 }
 mx::array inject_streams(const mx::array& h, const mx::array& x, const mx::array& inj) {
@@ -140,8 +140,8 @@ mx::array moe(const mx::array& x, const Weights& w) {
   auto sact = mx::multiply(silu(sg), su);
   auto sdown = linear_q(w, "mlp.shared_expert.down_proj", sact);
   auto sgate = mx::sigmoid(linear_q(w, "mlp.shared_expert_gate", x));
-  out = mx::add(out, mx::multiply(mx::astype(sdown, mx::float32), sgate));
-  return mx::astype(out, mx::bfloat16);
+  auto experts_out = mx::astype(out, x.dtype());
+  return mx::add(experts_out, mx::multiply(sgate, sdown));
 }
 
 mx::array full_attention(const mx::array& x, const Weights& w, KVCache& cache) {
@@ -184,8 +184,8 @@ mx::array gdn(const mx::array& x, const Weights& w, GDNState& state) {
   auto v = mx::reshape(mx::slice(conv, {0, 0, 2 * kKeyDim}, {1, seq, kConvDim}), {1, seq, 32, 128});
   const float inv = 1.0f / std::sqrt(128.0f);
   const float re = kEps * inv * inv;
-  q = mx::multiply(mx::fast::rms_norm(q, std::nullopt, re), mx::array(inv * inv));
-  k = mx::multiply(mx::fast::rms_norm(k, std::nullopt, re), mx::array(inv));
+  q = mx::multiply(mx::fast::rms_norm(q, std::nullopt, re), mx::array(inv * inv, q.dtype()));
+  k = mx::multiply(mx::fast::rms_norm(k, std::nullopt, re), mx::array(inv, k.dtype()));
   auto g = mx::exp(mx::negative(mx::multiply(
       mx::exp(mx::astype(w["linear_attn.A_log"], mx::float32)),
       mx::logaddexp(mx::add(a, w["linear_attn.dt_bias"]), mx::zeros_like(a)))));
@@ -234,8 +234,8 @@ mx::array ple(const mx::array& hidden, const std::vector<int>& ids,
   auto gate = mx::sum(mx::multiply(
       mx::reshape(key, {1, seq, kHC, kPleDim}),
       mx::reshape(query, {1, seq, kHC, kPleDim})), 3, true);
-  gate = mx::multiply(gate, mx::array(1.0f / std::sqrt(static_cast<float>(kPleDim))));
-  gate = mx::multiply(mx::sqrt(mx::maximum(mx::abs(gate), mx::array(1e-6f))), mx::sign(gate));
+  gate = mx::multiply(gate, mx::array(1.0f / std::sqrt(static_cast<float>(kPleDim)), gate.dtype()));
+  gate = mx::multiply(mx::sqrt(mx::maximum(mx::abs(gate), mx::array(1e-6f, gate.dtype()))), mx::sign(gate));
   auto gated = mx::reshape(
       mx::multiply(mx::sigmoid(gate), mx::reshape(value, {1, seq, 1, kPleDim})),
       {1, seq, kHC * kHidden});

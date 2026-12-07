@@ -78,14 +78,14 @@ Hyper gated_residual(const mx::array& hyper, const Weights& w, const std::string
   auto normed = group_rms_norm(hyper, w[prefix + ".hc_norm.weight"], kHidden, kEps);
   auto down = linear(normed, w[prefix + ".input_mix_weight_down.weight"]);
   auto low = mx::slice(down, {0, 0, 0}, {1, seq, kLowRank});
-  low = mx::divide(low, mx::array(static_cast<float>(kHC)));
+  low = mx::divide(low, mx::array(static_cast<float>(kHC), low.dtype()));
   auto up = linear(silu(low), w[prefix + ".input_mix_weight_up.weight"]);
   auto gates = mx::reshape(mx::sigmoid(up), {1, seq, kHC, kHidden});
   auto streams = mx::reshape(normed, {1, seq, kHC, kHidden});
   auto mixed = mx::mean(mx::multiply(gates, streams), 2, false);
   auto inject = mx::slice(down, {0, 0, kLowRank}, {1, seq, kLowRank + kHC});
   inject = mx::multiply(
-      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC)))), mx::array(2.0f));
+      mx::sigmoid(mx::divide(inject, mx::array(static_cast<float>(kHC), inject.dtype()))), mx::array(2.0f, inject.dtype()));
   return {mixed, inject};
 }
 
@@ -174,8 +174,8 @@ mx::array moe_token(const mx::array& x, const Weights& w) {
   auto sact = mx::multiply(silu(sg), su);
   auto sdown = mx::matmul(sact, mx::transpose(w["mlp.shared_expert.down_proj.weight"]));
   auto sgate = mx::sigmoid(mx::matmul(x, mx::transpose(w["mlp.shared_expert_gate.weight"])));
-  out = mx::add(out, mx::multiply(mx::astype(sdown, mx::float32), sgate));
-  return mx::astype(out, mx::bfloat16);
+  auto experts_out = mx::astype(out, x.dtype());
+  return mx::add(experts_out, mx::multiply(sgate, sdown));
 }
 
 mx::array moe(const mx::array& x, const Weights& w) {

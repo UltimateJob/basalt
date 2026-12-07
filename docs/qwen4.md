@@ -61,8 +61,16 @@ streams.
     mean_abs_diff 0.00176**
   - BF16 output absmax 4.34; the prefill error is accumulated BF16 noise,
     not a shape/mask/RoPE failure. Test: `make qwen4-layer`.
-- Layer 7 (same architecture, different weights) also passes:
-  prefill max 0.0255, decode max 0.0148.
+- Layer 7 (same architecture, different weights) also passes.
+- **Scalar dtype fix**: float32 scalar division/multiplication promoted BF16
+  tensors to float32. Using dtype-matched scalars fixed it:
+  - hyper normed/down/low/w/up/mixed/inject: **0**
+  - GDN output: **0**
+  - layer 0 decode: max 0.0078, mean 1.6e-5
+  - layer 4 / PLE: max 0.0078
+  - full attention layer 3/7: max 0.0078–0.0156
+- C++ full model now matches the first **8 greedy tokens** exactly; divergence
+  starts at token 9, from multi-step cache accumulation.
 
 Remaining in Stage 2: QSA/long context, quantized-weight path, and the remaining
 full-attention layers (11/15/.../39).
