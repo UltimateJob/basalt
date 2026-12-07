@@ -78,6 +78,21 @@ Basalt 是一个面向 macOS / Apple Silicon 的底层大模型推理引擎实�
 | total TPS | **202.0** | 201.2 | **+0.4%** |
 | prefill | **6.5 ms** | 16.8 ms | **2.6x** |
 | prompt TPS | **793.5** | 298.0 | **2.66x** |
+
+### Qwen4-35B-A3B (MLX 4-bit, M5 Pro)
+
+| context | prefill | decode |
+|---|---:|---:|
+| 4 | ~1.0 s | 42 tok/s |
+| 8K | 3.7 s | 33 tok/s |
+| 16K | 7.8 s | 23 tok/s |
+| 24K | ~12 s | 25 tok/s |
+| 30K | 16.3 s | 21 tok/s |
+
+30K prefill is on par with the reference engine's stored cold TTFT
+(15.3-16.8 s). Decode still needs DFlash2/MTP; the reference reports
+241 tok/s at 30K. Quality checks (short 8-token prefix, 24K needle,
+real prompt) pass. See `docs/status.md` and `docs/comparison.md`.
 | 输出一致性 | 128/128 | 128/128 | exact |
 
 BF16 0.5B：197.8 vs 200.8 tok/s。4-bit 是当前 TPS 的主要来源；模型变大后
