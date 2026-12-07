@@ -1,0 +1,92 @@
+# Qwen4-35B-A3B port plan
+
+This is the next model family after the dense baseline. The checkpoint audit is
+in `benchmarks/qwen4_audit.json`.
+
+## Checkpoint facts
+
+- 40 layers: **30 linear-attention (gated delta net) + 10 full attention**
+  (layers 3, 7, 11, ..., 39)
+- hidden 2048, 16 query heads, 2 KV heads, head_dim 256
+- MoE: 256 experts, top-8, expert intermediate 512, shared expert 512
+- PLE on layer 2: 16 n-gram tables, 160,003,086 rows, 20.48B params (~9.5 GiB at 4-bit)
+- 2,604 tensors, 7 shards, 29.95 GiB total, 4-bit affine group 64
+- Hyper-connections: 4 streams of hidden 2048 (8192-wide) on both attention and MLP
+- QSA indexer on full-attention layers; DFlash2 draft is a separate model
+
+All 740 pattern-required tensors are present; the audit reports no missing
+patterns. The checkpoint is MLX quantized safetensors: U32 packed weights with
+BF16 scales/biases.
+
+## Layer recipe
+
+A decoder layer is not a plain residual transformer:
+
+1. optional PLE injection (layer 2): n-gram embedding -> key/value projections ->
+   gated mix -> short conv -> add to the 4-stream hyper state
+2. attention hyper-connection: RMSNorm over 8192, low-rank down/up mix,
+   combine 4 streams into one, produce per-stream inject gates
+3. attention: full attention (QSA indexer + KV cache) or GDN linear attention
+   (conv state + recurrent state)
+4. inject attention output back into all 4 streams
+5. MLP hyper-connection -> MoE (router + top-8 switch GLU + shared expert)
+6. inject MLP output back into all 4 streams
+
+The model has no final norm; the final hyper-connection mixer combines the 4
+streams.
+
+## Port stages
+
+### Stage 1: spec + loader (in progress)
+
+- Audit tool: done (`tools/qwen4_audit.py`)
+- Next: C++ sharded safetensors loader with lazy per-shard `mx::load_safetensors`
+- Manifest: layer type, tensor name, shard, dtype, shape; no 32 GiB preload
+
+### Stage 2: full-attention layer + MoE + hyper-connection
+
+- `q_proj` outputs query and gate (2 x 16 x 256)
+- q/k RMSNorm; partial RoPE; KV cache (2 heads, 256 dim)
+- output gate = sigmoid(gate)
+- MoE: router logits -> top-8 -> softmax -> `gather_qmm` for switch experts;
+  shared expert + sigmoid gate
+- hyper-connection low-rank mix and inject
+- Verification: fixed random weights/inputs, compare against the Python
+  layer output with max absolute error, then real checkpoint one layer.
+
+### Stage 3: GDN linear attention
+
+- in_proj_qkv / z / b / a, depthwise conv1d (kernel 4), q/k normalization
+- `fast::gated_delta_update` with conv state and recurrent state
+- gated RMSNorm + out_proj
+- Verification: prefill and one decode step against Python state/output.
+
+### Stage 4: PLE + n-gram table
+
+- 16 prime-sized embedding tables, 128-dim per head
+- hash multipliers from vocab/ngram/seed; n-gram token shifting with EOS
+- key/value projections, gated mixing, short conv, cache
+- Verification: table gather indices and layer-2 output; then decide resident
+  table vs row-cache/SSD streaming.
+
+### Stage 5: assemble and verify
+
+- one full model forward on a fixed token sequence
+- compare logits/tokens against the Python reference at every layer boundary
+- only then measure TTFT/TPS and compare with the reference runtime
+
+### Stage 6: performance
+
+- QSA selection for long context; dense fallback below the budget
+- KV INT8 / paged KV after correctness
+- MoE gather_qmm, expert residency/streaming
+- hyper-connection fusion
+- PLE row cache and optional SSD streaming
+- target: match reference TTFT/TPS first, then improve multi-session throughput
+
+## Non-negotiables
+
+- Same tokenizer/chat template and token IDs as the reference harness
+- Layer-boundary numerical comparison, not only final text
+- No performance claim before logits/token parity on a fixed prompt
+- No 35B TPS claim on a different prompt, context, or quantization

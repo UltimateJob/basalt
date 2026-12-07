@@ -86,6 +86,8 @@ decode 与基线接近，优势主要来自 C++ 控制面和批量 prefill。
 长上下文探针（0.5B，64 token）：8K decode 213 vs 264 tok/s，16K 142 vs 193
 tok/s；prefill 基本持平。paged/in-place KV 是下一步。
 
+Qwen4 端口计划见 [docs/qwen4.md](docs/qwen4.md)。
+
 35B MoE / 长上下文 / 自研 Metal 内核仍在路线图上，细节见
 [docs/architecture.md](docs/architecture.md)；基线验收标准见
 [docs/baseline.md](docs/baseline.md)。
@@ -112,6 +114,7 @@ tok/s；prefill 基本持平。paged/in-place KV 是下一步。
 ## Status
 
 - Baseline tag：`v0.1.0-baseline`（dense 0.5B/1.5B 4-bit）
+- Qwen4 审计：2,604 tensors / 40 layers / 30 linear + 10 full / MoE 256×top8 / PLE 20.48B
 - `basalt` CLI：可编译
 - Basalt Native：0.5B dense 4-bit decode / prefill 可运行
 - Studio：可运行（模型后端适配器：MLX / llama.cpp）

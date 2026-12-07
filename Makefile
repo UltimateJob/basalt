@@ -10,7 +10,7 @@ NATIVE := build/basalt-native
 SRC := src/main.cpp
 NATIVE_SRC := native/main.cpp
 
-.PHONY: all native bench-native bench-native-1.5b bench-context run studio clean
+.PHONY: all native bench-native bench-native-1.5b bench-context audit-qwen4 run studio clean
 
 all: $(BIN)
 
@@ -42,6 +42,10 @@ bench-context: native
 	$(STUDIO_PY) bench/native_context.py --model models/qwen2.5-0.5b-4bit \
 		--native $(NATIVE) --contexts 8192,16384,32768 --gen 64 --runs 2 \
 		--out benchmarks/native_context.json
+
+audit-qwen4:
+	$(STUDIO_PY) tools/qwen4_audit.py \
+		/Users/insightos/workspace/qwen4-local/models/mlx-4bit
 
 studio:
 	BASALT_MODEL_ROOT=$(abspath $(QWEN_ROOT)) $(STUDIO_PY) -m studio.app
