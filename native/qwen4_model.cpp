@@ -467,6 +467,7 @@ int main(int argc, char** argv) {
 
 
 
+
     std::vector<Weights> layer_ws;
     layer_ws.reserve(kLayers);
     for (int i = 0; i < kLayers; ++i) layer_ws.push_back(layer_weights(all, i));
