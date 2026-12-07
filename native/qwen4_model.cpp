@@ -665,9 +665,12 @@ int main(int argc, char** argv) {
     }
     if (expected.first.find("logits") == expected.first.end()) return 0;
     const auto& exp = expected.first.at("logits");
-    const int eseq = exp.shape()[1];
-    auto expf = mx::astype(
-        mx::slice(exp, {0, eseq - 1, 0}, {1, eseq, kVocab}), mx::float32);
+    auto exp_slice = exp;
+    if (exp.ndim() == 3) {
+      const int eseq = exp.shape()[1];
+      exp_slice = mx::slice(exp, {0, eseq - 1, 0}, {1, eseq, kVocab});
+    }
+    auto expf = mx::astype(exp_slice, mx::float32);
     mx::eval(expf);
     auto diff = mx::astype(mx::abs(mx::subtract(last, expf)), mx::float32);
     auto md = mx::max(diff, false); auto mn = mx::mean(diff, false);
