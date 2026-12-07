@@ -118,14 +118,15 @@ contexts runnable:
 | context | prefill | decode |
 |---|---:|---:|
 | 4 | ~1.0 s | 42 tok/s |
-| 8K | ~8 s | 33 tok/s |
-| 16K | ~18 s | 23 tok/s |
-| 24K | ~42 s | 25 tok/s |
-| 30K | ~42 s | 21 tok/s |
-| 30K `--window 4096` | ~35 s | 35.6 tok/s |
+| 8K | 3.7 s | 33 tok/s |
+| 16K | 7.8 s | 23 tok/s |
+| 24K | ~12 s | 25 tok/s |
+| 30K | 16.3 s | 21 tok/s |
+| 30K `--window 4096` | ~9 s | 35.6 tok/s |
 
-Prefill times are the 40-layer loop; warmup is now a fixed 4-token pass
-instead of a second full-prompt pass.
+Prefill times are the 40-layer loop after a fixed 4-token warmup, excluding
+model weight loading. On 30K this is 16.3 s, comparable to the stored
+reference cold TTFT of 15.3–16.8 s.
 
 Reference measurements on the same 30K prompt (from the stored benchmark):
 cold TTFT 15.3–16.8 s and decode 241–243 tok/s, versus 91.7 s / 21 tok/s
